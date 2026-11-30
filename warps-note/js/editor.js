@@ -2,12 +2,13 @@
 // inline checkboxes, date/time stamps, images, embedded handwriting, voice dictation.
 import { h, sanitizeHTML, fmtDate, toast } from './util.js';
 import { popMenu } from './ui.js';
+import { renderMath } from './recognize.js';
 
 export const TEXT_COLORS = ['#111827', '#6b7280', '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#db2777', '#ffffff'];
 export const HILITE_COLORS = ['#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#fed7aa', '#ddd6fe', '#e5e7eb', 'transparent'];
 const FONTS = [['기본', 'inherit'], ['고딕', "'Noto Sans KR', sans-serif"], ['명조', "'Nanum Myeongjo', serif"], ['손글씨', "'Nanum Pen Script', cursive"], ['둥근', "'Gowun Dodum', sans-serif"], ['코드', 'ui-monospace, monospace']];
 
-export function createRichEditor(host, html, { onChange, onPickImage, onSketch, onImageOpen, onEditSketch, placeholder = '내용을 입력하세요…' }) {
+export function createRichEditor(host, html, { onChange, onPickImage, onSketch, onImageOpen, onEditSketch, onMath, onImageOCR, placeholder = '내용을 입력하세요…' }) {
   const area = h('div', { class: 'rich-area', contenteditable: 'true', spellcheck: 'true', 'data-placeholder': placeholder, role: 'textbox', 'aria-multiline': 'true' });
   area.innerHTML = sanitizeHTML(html || '');
   let savedRange = null;
@@ -24,6 +25,13 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     s.removeAllRanges(); const nr = document.createRange(); nr.selectNodeContents(span); s.addRange(nr); saveSel(); changed();
   }
   function insertHTML(htmlStr) { restoreSel(); document.execCommand('insertHTML', false, htmlStr); saveSel(); changed(); }
+  const escTex = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function insertMath(tex) {
+    if (!tex) return;
+    insertHTML(`<span class="math-tex" contenteditable="false" data-tex="${escTex(tex)}">$${escTex(tex)}$</span>&nbsp;`);
+    renderAllMath();
+  }
+  function renderAllMath() { area.querySelectorAll('.math-tex').forEach((el) => { if (!el.dataset.rendered) { el.dataset.rendered = '1'; renderMath(el, el.dataset.tex).catch(() => { el.textContent = `$${el.dataset.tex}$`; }); } }); }
 
   // ---- toolbar ----
   const B = (icon, title, fn, cls = '') => h('button', { type: 'button', class: `tb-btn ${cls}`, title, 'aria-label': title, onmousedown: (e) => e.preventDefault(), onclick: fn }, icon);
@@ -80,6 +88,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     B('⇥', '들여쓰기', () => exec('indent')), B('⇤', '내어쓰기', () => exec('outdent')), B('≡', '정렬', alignMenu), h('span', { class: 'tb-sep' }),
     B('🖼', '사진 삽입', () => { saveSel(); onPickImage?.((src) => insertHTML(`<img src="${src}" class="note-img" data-w="100"><div><br></div>`)); }),
     B('✍', '손글씨 삽입', () => { saveSel(); onSketch?.(null, (src, id) => insertHTML(`<img src="${src}" class="note-img sketch-img" data-sketch="${id}" data-w="60"><div><br></div>`)); }),
+    B('∑', '수식 (손글씨/LaTeX)', () => { saveSel(); onMath?.(null, (tex) => insertMath(tex)); }),
     B('＋', '삽입', insertMenu), micBtn, B('⌫', '서식 지우기', () => { exec('removeFormat'); exec('unlink'); }));
 
   function updateState() { for (const [cmd, btn] of Object.entries(stateBtns)) { try { btn.classList.toggle('on', document.queryCommandState(cmd)); } catch { } } }
@@ -95,9 +104,17 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
   area.addEventListener('click', (e) => {
     const t = e.target;
     if (t.matches('input[type=checkbox]')) { t.toggleAttribute('checked', t.checked); changed(); }
+    const mathEl = t.closest?.('.math-tex');
+    if (mathEl && area.contains(mathEl)) {
+      popMenu(mathEl, [{ label: '수식 편집', icon: '∑', onClick: () => onMath?.(mathEl.dataset.tex, (tex) => { if (!tex) return; mathEl.dataset.tex = tex; delete mathEl.dataset.rendered; renderAllMath(); changed(); }) },
+        { label: 'LaTeX 복사', icon: '⧉', onClick: () => navigator.clipboard?.writeText(mathEl.dataset.tex) },
+        { label: '삭제', icon: '🗑', danger: true, onClick: () => { mathEl.remove(); changed(); } }]);
+      return;
+    }
     if (t.matches('img.note-img')) {
       const sizeItems = [25, 50, 75, 100].map((w) => ({ label: `크기 ${w}%`, checked: t.dataset.w == w, onClick: () => { t.dataset.w = w; t.style.width = w + '%'; changed(); } }));
       popMenu(t, [{ label: '확대해서 보기', icon: '🔍', onClick: () => onImageOpen?.(t.src) },
+        { label: '이미지에서 텍스트 추출', icon: '🔤', onClick: () => onImageOCR?.(t.src, (text) => { const div = document.createElement('div'); div.innerHTML = text.split('\n').map((l) => `<div>${escTex(l) || '<br>'}</div>`).join(''); t.after(div); changed(); }) },
         t.dataset.sketch ? { label: '손글씨 편집', icon: '✍', onClick: () => onEditSketch?.(t.dataset.sketch, (src) => { t.src = src; changed(); }) } : null,
         { sep: true }, ...sizeItems, { sep: true }, { label: '삭제', icon: '🗑', danger: true, onClick: () => { t.remove(); changed(); } }]);
     }
@@ -107,13 +124,21 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); insertHTML(`${fmtDate(Date.now())}&nbsp;`); }
     if (e.key === 'Tab') { e.preventDefault(); exec(e.shiftKey ? 'outdent' : 'indent'); }
   });
-  // apply stored image widths
+  // apply stored image widths, render formulas
   area.querySelectorAll('img.note-img').forEach((img) => { img.style.width = (img.dataset.w || 100) + '%'; });
+  renderAllMath();
 
   host.append(toolbar, area);
   return {
     area, toolbar,
-    getHTML: () => { area.querySelectorAll('input[type=checkbox]').forEach((c) => c.toggleAttribute('checked', c.checked)); return sanitizeHTML(area.innerHTML); },
+    getHTML: () => {
+      area.querySelectorAll('input[type=checkbox]').forEach((c) => c.toggleAttribute('checked', c.checked));
+      // store formulas as $tex$ text (searchable/exportable); KaTeX markup is re-rendered on load
+      const clone = area.cloneNode(true);
+      clone.querySelectorAll('.math-tex').forEach((el) => { el.textContent = `$${el.dataset.tex}$`; el.removeAttribute('data-rendered'); });
+      return sanitizeHTML(clone.innerHTML);
+    },
+    insertMath, insertHTML,
     destroy: () => { document.removeEventListener('selectionchange', saveSel); document.removeEventListener('selectionchange', updateState); recog?.stop(); },
   };
 }

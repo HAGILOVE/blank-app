@@ -273,7 +273,7 @@ export class SketchPad {
     const g = sc.getContext('2d');
     g.setTransform(S, 0, 0, S, view.x * dpr - cx0, view.y * dpr - cy0);
     g.lineCap = 'round'; g.lineJoin = 'round';
-    g.strokeStyle = g.fillStyle = st.tool === 'eraserPx' ? '#000' : st.color;
+    g.strokeStyle = g.fillStyle = st.tool === 'eraserPx' ? '#000' : (this.forceColor || st.color);
     if (st.tool === 'shape') this.pathShape(g, st);
     else if (T.flat) {
       g.lineCap = 'butt'; g.lineWidth = this.widthAt(st, 0.5); g.beginPath(); this.smoothPath(g, pts); g.stroke();
@@ -319,7 +319,7 @@ export class SketchPad {
   grainPattern(g) { return g.createPattern(this.grain, 'repeat'); }
 
   // ---------- export ----------
-  async toBlob(scale = 1, withBg = true, crop = false) {
+  async toBlob(scale = 1, withBg = true, crop = false, forceColor = null) {
     let { w, h } = this.data; let ox = 0, oy = 0;
     if (crop && this.data.strokes.length) {
       let a = [Infinity, Infinity, -Infinity, -Infinity];
@@ -327,16 +327,21 @@ export class SketchPad {
       ox = Math.max(0, a[0] - 30); oy = Math.max(0, a[1] - 30); w = Math.min(this.data.w, a[2] + 30) - ox; h = Math.min(this.data.h, a[3] + 30) - oy;
     }
     const c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
-    const saved = { dpr: this.dpr }; this.dpr = 1;
+    const saved = { dpr: this.dpr }; this.dpr = 1; this.forceColor = forceColor;
     const ctx = c.getContext('2d');
     if (withBg) { ctx.fillStyle = typeof withBg === 'string' ? withBg : '#fff'; ctx.fillRect(0, 0, c.width, c.height); }
     const view = { s: scale, x: -ox * scale, y: -oy * scale };
     const ink = document.createElement('canvas'); ink.width = c.width; ink.height = c.height; const ic = ink.getContext('2d');
     for (const s of this.data.strokes) this.drawStroke(ic, s, view);
-    ctx.drawImage(ink, 0, 0); this.dpr = saved.dpr;
+    ctx.drawImage(ink, 0, 0); this.dpr = saved.dpr; this.forceColor = null;
     return new Promise((res) => c.toBlob(res, 'image/png'));
   }
 
+  // Strokes for ML Kit Digital Ink: [[x, y, tMillis], ...] per stroke (shapes / pixel-eraser / highlighter excluded)
+  inkStrokes() {
+    return this.data.strokes.filter((s) => s.tool !== 'shape' && s.tool !== 'eraserPx' && s.tool !== 'marker')
+      .map((s, i) => s.pts.map(([x, y], j) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10, (s.t || i * 1000) + j * 8]));
+  }
   // Optional: Chromium Handwriting Recognition API (feature-detected; not available on most platforms)
   static recognitionSupported() { return 'createHandwritingRecognizer' in navigator; }
   async recognize(lang = 'ko') {

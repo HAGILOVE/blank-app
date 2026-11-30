@@ -16,24 +16,41 @@ ColorNote 스타일의 노트 앱(PWA). 설치 없이 브라우저에서 실행�
 | 백업 | WARPS 백업(일반/암호화) 내보내기·복원, 전체 Markdown 내보내기 |
 | 화면 | 테마 9종(라이트/다크/세피아/오션/포레스트/사쿠라/OLED/슬레이트/고대비) + 시스템 따라가기, 강조 색상, 글꼴 5종, 글자 크기, 화면 밀도 |
 | 사용자 정보 | 프로필 사진, 이름, 닉네임, 이메일, 전화번호, 생년월일, 소속, 직책, 홈페이지, 자기소개, 노트 서명, 사용 통계 |
+| 손글씨 → 텍스트 | Android: ML Kit Digital Ink(기기 내, 오프라인, 무료) · 웹/선택: Claude |
+| 손글씨 → 수식 | Claude가 LaTeX로 변환, KaTeX로 표시. 수식은 LaTeX 직접 입력·편집도 가능 |
+| 캡처·사진 → 텍스트 | Android: ML Kit 한국어 OCR(기기 내) + 상태바·내비게이션 제거와 줄 이어붙이기 · Claude: UI 요소를 빼고 문단·목록·표로 정리 · 다른 앱에서 "공유 → WARPS Note"로 보내면 바로 노트가 됨 |
 
 ## 실행
 ```bash
-cd warps-note && python3 -m http.server 8080
+cd warps-note && npm install && npm run serve
 ```
-브라우저에서 `http://localhost:8080`을 열면 됨. 서비스 워커와 Google 로그인은 `localhost`에서 실행하거나 HTTPS로 배포했을 때만 동작함.
+브라우저에서 `http://localhost:8080`을 열면 됨. `npm run build`가 웹 파일과 외부 라이브러리를 `www/`로 묶음. 서비스 워커와 Google 로그인은 `localhost`에서 실행하거나 HTTPS로 배포했을 때만 동작함.
 
 ## 배포 (GitHub Pages)
 1. 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정함.
 2. `main` 브랜치에 push하면 `.github/workflows/pages.yml`이 `warps-note/` 폴더를 배포함.
 
+## Android 앱 (APK)
+- `warps-note/`가 바뀐 상태로 push하면 GitHub Actions(`.github/workflows/android.yml`)가 APK를 빌드함. Actions → 해당 실행 → Artifacts의 `warps-note-apk`를 내려받아 휴대폰에 설치하면 됨(알 수 없는 앱 설치 허용 필요).
+- 직접 빌드하려면 Android Studio(SDK)와 JDK 21을 설치한 뒤 실행함:
+  ```bash
+  cd warps-note && npm install && npm run android:apk
+  ```
+- Play 스토어용 서명 APK가 필요하면 저장소 Secrets에 `WARPS_KEYSTORE_BASE64`, `WARPS_KEYSTORE_PASSWORD`, `WARPS_KEY_ALIAS`, `WARPS_KEY_PASSWORD`를 등록함. 등록하지 않으면 저장소에 포함된 디버그 키(`android/app/warps-debug.keystore`, 비밀번호 android)로 서명함.
+
+## AI 인식 설정 (수식 인식, AI 정리)
+앱의 설정 → 인식에 Anthropic API 키(console.anthropic.com에서 발급)를 입력함. 키는 기기에만 저장되고 동기화되지 않음. 기본 모델은 Claude Opus 5.5이고 Sonnet 5.5와 Haiku 5.5로 바꿀 수 있음. 인식 요청은 서버 측 거절 대체(fallbacks)를 켜서 보냄(Haiku 제외).
+
 ## Google 동기화 설정
 1. Google Cloud Console에서 프로젝트를 만들고 **Google Drive API**를 사용 설정함.
 2. OAuth 동의 화면을 구성함(외부 유형, 테스트 사용자에 본인 Gmail 추가).
 3. 사용자 인증 정보에서 **OAuth 클라이언트 ID(웹 애플리케이션)**를 만들고, 승인된 JavaScript 원본에 배포 주소(예: `https://<user>.github.io`)를 추가함.
-4. 앱의 설정 → Google 동기화에 클라이언트 ID를 붙여넣고 연결함.
+4. **Android 앱**에서 쓰려면 같은 프로젝트에 OAuth 클라이언트 ID를 하나 더 만듦: 유형 **Android**, 패키지 이름 `com.warps.note`, SHA-1 `E9:1D:66:34:26:B3:FD:D3:2F:80:71:A6:22:7D:CF:2E:05:4C:85:5F`(포함된 디버그 키 기준. 별도 릴리스 키로 서명하면 그 키의 SHA-1도 추가해야 함).
+5. 앱의 설정 → Google 동기화에는 **웹 애플리케이션** 클라이언트 ID를 붙여넣음(Android 앱에서도 같은 웹 클라이언트 ID를 씀).
 
 ## 제한 사항
 - **ColorNote 가져오기**: ColorNote 백업 형식은 공식 문서가 없음. 가져오기 기능은 커뮤니티의 역분석 결과를 바탕으로 만들었음(AES-128-CBC, OpenSSL MD5 키 유도, 솔트 "ColorNote Fixed Salt", 앞부분 오프셋 0 또는 28). 일부 앱 버전의 백업은 인식되지 않을 수 있음. ColorNote 안에서 잠근 노트는 제목만 가져옴.
-- **리마인더**: 웹앱 알림은 앱이나 브라우저가 실행 중일 때 가장 정확함. 중요한 일정은 Google 캘린더 연동을 함께 쓰는 것이 좋음.
+- **리마인더**: Android 앱은 시스템 알람으로 앱이 꺼져 있어도 알림이 옴. 웹앱은 앱이나 브라우저가 실행 중일 때만 정확함.
+- **수식 인식**: ML Kit에는 수식 모델이 없어 Claude API 키가 필요함. 손글씨 → 텍스트와 캡처 → 텍스트는 Android에서 키 없이 기기 안에서 동작함.
+- **스크린샷 자동 감지**: 캡처할 때마다 자동으로 처리하지 않음(백그라운드 저장소 감시 권한이 필요하기 때문). 캡처 후 "공유 → WARPS Note"를 누르거나 앱에서 이미지를 선택해야 함.
 - **마스터 비밀번호**: 잊어버리면 잠긴 노트를 복구할 수 없음(서버에 저장하지 않음).

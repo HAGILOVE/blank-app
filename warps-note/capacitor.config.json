@@ -1,0 +1,10 @@
+{
+  "appId": "com.warps.note",
+  "appName": "WARPS Note",
+  "webDir": "www",
+  "android": { "allowMixedContent": false, "captureInput": true },
+  "plugins": {
+    "SocialLogin": { "providers": { "google": true, "facebook": false, "apple": false, "twitter": false }, "logLevel": 1 },
+    "LocalNotifications": { "iconColor": "#4F46E5" }
+  }
+}

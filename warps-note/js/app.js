@@ -9,11 +9,14 @@ import { renderCalendar, noteDays } from './calendar.js';
 import { gdrive, mergeData } from './gdrive.js';
 import { importColorNoteFile } from './colornote.js';
 import { THEMES, NOTE_COLORS, ACCENTS, FONT_CHOICES, applyTheme } from './themes.js';
+import { isNative, shareText, openExternal, scheduleReminder, cancelReminder, nativeGoogleToken, nativeGoogleLogout, initNative, setStatusBar } from './platform.js';
+import { recognizeHandwriting, ocrImage, renderMath, CLAUDE_MODELS } from './recognize.js';
 
 const DEFAULT_SETTINGS = {
   theme: 'auto', accent: null, font: 'system', fontScale: 100, density: 'comfortable', layout: 'grid', sort: 'updated',
   defaultColor: 2, weekStart: 0, autoLockMin: 5, appLock: false, trashDays: 30,
   penSensitivity: 1, fingerDraw: true, penSize: 4, gClientId: '', autoSync: true, showPreview: true,
+  claudeKey: '', claudeModel: 'claude-opus-5-5', inkEngine: 'auto', inkLang: 'ko', ocrEngine: 'auto', ocrKeepImage: true,
 };
 const DEFAULT_PROFILE = { name: '', nickname: '', email: '', phone: '', birthday: '', org: '', title: '', homepage: '', bio: '', avatar: '', signature: '', updatedAt: 0, google: null };
 
@@ -45,8 +48,10 @@ async function saveNote(n, { touch = true } = {}) {
   if (touch) n.updatedAt = Date.now();
   const i = S.notes.findIndex((x) => x.id === n.id); if (i < 0) S.notes.push(n); else S.notes[i] = n;
   await db.putNote(n); scheduleSync();
+  if (isNative && (n.reminder || n.trashedAt)) scheduleReminder({ ...n, preview: notePlainText(n) }).catch(() => {});
 }
 async function destroyNote(n) {
+  cancelReminder(n.id);
   S.notes = S.notes.filter((x) => x.id !== n.id); S.tombstones[n.id] = Date.now();
   await db.deleteNote(n.id); await db.set('tombstones', S.tombstones); scheduleSync();
 }
@@ -91,7 +96,7 @@ function stripContent(n) { delete n.html; delete n.items; delete n.sketch; delet
 function notePlainText(n) {
   if (n.locked) return '';
   if (n.type === 'checklist') return (n.items || []).map((i) => `${i.done ? '☑' : '☐'} ${i.text}`).join('\n');
-  if (n.type === 'sketch') return '';
+  if (n.type === 'sketch') return n.recognized || '';
   return htmlToText(n.html || '');
 }
 function visibleNotes() {
@@ -190,7 +195,7 @@ function noteCard(n) {
     const items = n.items || []; const done = items.filter((i) => i.done).length;
     preview = h('div', { class: 'np' }, h('div', { class: 'np-progress' }, h('span', { style: { width: `${items.length ? done / items.length * 100 : 0}%` } })),
       items.slice(0, 5).map((i) => h('div', { class: `np-item ${i.done ? 'done' : ''}` }, `${i.done ? '☑' : '☐'} ${i.text}`)), items.length > 5 ? h('div', { class: 'muted small' }, `외 ${items.length - 5}개`) : null);
-  } else if (n.type === 'sketch') preview = h('div', { class: 'np sketch' }, n.thumb ? h('img', { src: n.thumb, alt: '손글씨 미리보기', loading: 'lazy' }) : '✍️ 손글씨');
+  } else if (n.type === 'sketch') preview = h('div', { class: 'np sketch' }, n.thumb ? h('img', { src: n.thumb, alt: '손글씨 미리보기', loading: 'lazy' }) : '✍️ 손글씨', n.recognized ? h('div', { class: 'np-text small' }, '🔤 ', n.recognized.slice(0, 120)) : null);
   else {
     const img = /<img[^>]+src="([^"]+)"/.exec(n.html || '')?.[1];
     preview = h('div', { class: 'np' }, img ? h('img', { class: 'np-img', src: img, alt: '', loading: 'lazy' }) : null, h('div', { class: 'np-text' }, notePlainText(n).slice(0, 260)));
@@ -278,6 +283,7 @@ function newNoteMenu(anchor) {
     { label: '텍스트 노트', icon: '📝', onClick: () => newNote('text') },
     { label: '체크리스트', icon: '☑️', onClick: () => newNote('checklist') },
     { label: '손글씨 / 그림', icon: '✍️', onClick: () => newNote('sketch') },
+    { label: '캡처·사진 → 텍스트', icon: '📸', onClick: () => pickImagesForOCR() },
     { sep: true },
     { label: '오늘 일기', icon: '📔', onClick: () => newNote('text', { template: 'diary', date: ymd(new Date()) }) },
     { label: '회의록 템플릿', icon: '🗂', onClick: () => newNote('text', { template: 'meeting' }) },
@@ -332,6 +338,8 @@ async function openNote(n, isNew = false) {
       onSketch: (id, insert) => openSketchModal(work, null, insert),
       onEditSketch: (id, replace) => openSketchModal(work, id, replace),
       onImageOpen: (src) => openImageViewer(src),
+      onMath: (tex, done) => mathDialog(tex, done),
+      onImageOCR: async (src, insert) => { const r = await runOCR(src); if (r) insert(r.text); },
     });
   } else if (work.type === 'checklist') buildChecklist(body, work, markDirty);
   else if (work.type === 'sketch') buildSketch(body, work, markDirty);
@@ -392,7 +400,7 @@ function editorMore(anchor) {
     { label: '텍스트(.txt)로 저장', icon: '📄', onClick: () => download(`${safeName(work.title)}.txt`, `${work.title}\n\n${exportText(work)}`, 'text/plain') },
     { label: 'Markdown(.md)로 저장', icon: 'Ⓜ', onClick: () => download(`${safeName(work.title)}.md`, toMarkdown(work), 'text/markdown') },
     work.type === 'sketch' ? { label: 'PNG 이미지로 저장', icon: '🖼', onClick: async () => download(`${safeName(work.title)}.png`, await o.pad.toBlob(1, true)) } : null,
-    { label: '인쇄 / PDF', icon: '🖨', onClick: () => printNote(work) },
+    isNative ? null : { label: '인쇄 / PDF', icon: '🖨', onClick: () => printNote(work) },
     work.reminder || work.date ? { label: 'Google 캘린더에 추가', icon: '🗓', onClick: () => addToGoogleCalendar(work) } : null,
     work.reminder || work.date ? { label: '.ics 일정 파일 저장', icon: '📆', onClick: () => download(`${safeName(work.title)}.ics`, toICS(work), 'text/calendar') } : null,
     { sep: true },
@@ -477,7 +485,9 @@ function buildSketch(body, work, markDirty, { embedded = false } = {}) {
     h('span', { class: 'tb-sep' }), h('button', { class: 'tb-btn', 'aria-label': '축소', onclick: () => pad.zoomBy(0.8) }, '－'), zoomLbl, h('button', { class: 'tb-btn', 'aria-label': '확대', onclick: () => pad.zoomBy(1.25) }, '＋'),
     h('button', { class: 'tb-btn', title: '화면 맞춤', onclick: () => pad.fit() }, '⤢'), fingerB,
     h('button', { class: 'tb-btn', title: '배경 / 페이지', onclick: (e) => popMenu(e.currentTarget, [['blank', '무지'], ['lined', '줄 노트'], ['grid', '모눈'], ['dot', '도트']].map(([k, l]) => ({ label: l, checked: pad.data.bg === k, onClick: () => pad.setBg(k) })).concat([{ sep: true }, { label: '페이지 추가', icon: '＋', onClick: () => pad.addPage() }, { label: '전체 지우기', icon: '🗑', danger: true, onClick: async () => { if (await confirmDialog('모든 획을 지울까요? (실행 취소 가능)')) pad.clear(); } }])) }, '📄'),
-    SketchPad.recognitionSupported() ? h('button', { class: 'tb-btn', title: '손글씨 → 텍스트', onclick: async () => { try { const t = await pad.recognize('ko'); if (t) { await navigator.clipboard?.writeText(t); modal({ title: '인식 결과 (클립보드에 복사됨)', body: h('p', {}, t) }); } else toast('인식된 글자가 없습니다'); } catch (e) { toast('인식 실패: ' + e.message); } } }, '🔤') : null);
+    h('span', { class: 'tb-sep' }),
+    h('button', { class: 'tb-btn rec', title: '손글씨 → 텍스트 변환', onclick: () => recognizeFromPad(pad, 'text', work, embedded) }, '🔤 텍스트'),
+    h('button', { class: 'tb-btn rec', title: '손글씨 수식 → 수식(LaTeX) 변환', onclick: () => recognizeFromPad(pad, 'math', work, embedded) }, '∑ 수식'));
   const keys = (e) => {
     if (!host.isConnected) { document.removeEventListener('keydown', keys); return; }
     if (e.target.matches('input, textarea, [contenteditable]')) return;
@@ -499,8 +509,17 @@ async function openSketchModal(work, id, onDone) {
   const body = h('div', { class: 'sketch-modal-body' });
   let pad;
   const res = await modal({ title: '손글씨 삽입', full: true, body, onOpen: () => { pad = buildSketch(body, tmp, () => {}, { embedded: true }); },
-    buttons: [{ label: '취소', value: false }, { label: '삽입', primary: true, value: true }] });
+    buttons: [{ label: '취소', value: false },
+      { label: '🔤 텍스트로 삽입', value: 'text' }, { label: '∑ 수식으로 삽입', value: 'math' },
+      { label: '그림으로 삽입', primary: true, value: true }] });
   if (!res || !pad.data.strokes.length) { pad?.destroy(); return; }
+  if (res === 'text' || res === 'math') {
+    const r = await recognizeWithProgress(pad, res); pad.destroy(); if (!r) return;
+    const ed = S.open?.editor;
+    if (res === 'math') { const tex = await mathDialog(r.latex); if (tex) ed?.insertMath(tex); }
+    else { const t = await resultDialog(r, 'text'); if (t?.text) ed?.insertHTML(textToHTML(t.text)); }
+    S.open?.saveNow(); return;
+  }
   const blob = await pad.toBlob(1, false, true); const src = await readFileAs(blob);
   work.sketches[sid] = pad.data; pad.destroy(); onDone(src, sid); S.open?.saveNow();
 }
@@ -555,7 +574,7 @@ async function checkReminders() {
     const title = n.title || '노트 알림';
     const bodyText = n.locked ? '🔒 잠긴 노트' : notePlainText(n).slice(0, 120);
     try {
-      if ('Notification' in window && Notification.permission === 'granted') {
+      if (!isNative && 'Notification' in window && Notification.permission === 'granted') {
         const reg = await navigator.serviceWorker?.getRegistration();
         if (reg) reg.showNotification(`⏰ ${title}`, { body: bodyText, tag: n.id, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: { id: n.id } });
         else new Notification(`⏰ ${title}`, { body: bodyText });
@@ -578,7 +597,7 @@ function addToGoogleCalendar(work) {
   const rr = { daily: 'DAILY', weekly: 'WEEKLY', monthly: 'MONTHLY', yearly: 'YEARLY' }[work.reminder?.repeat];
   const p = new URLSearchParams({ action: 'TEMPLATE', text: work.title || 'WARPS Note', dates: `${s}/${e}`, details: work.locked ? '' : exportText(work).slice(0, 1500) });
   if (rr) p.set('recur', `RRULE:FREQ=${rr}`);
-  window.open(`https://calendar.google.com/calendar/render?${p}`, '_blank', 'noopener');
+  openExternal(`https://calendar.google.com/calendar/render?${p}`);
 }
 function toICS(work) {
   const { s, e, allDay } = gcalDates(work); const esc = (t) => String(t).replace(/[\;,]/g, (m) => '\\' + m).replace(/\n/g, '\\n');
@@ -621,7 +640,7 @@ function toMarkdown(n) {
 }
 async function shareNote(work) {
   const text = `${work.title}\n\n${exportText(work)}`;
-  if (navigator.share) { try { await navigator.share({ title: work.title, text }); return; } catch { return; } }
+  if (await shareText(work.title, text)) return;
   await navigator.clipboard?.writeText(text); toast('클립보드에 복사했습니다');
 }
 async function printNote(work) {
@@ -710,6 +729,7 @@ function viewSettings() {
       Row('필압 민감도', h('div', { class: 'row' }, h('input', { type: 'range', min: 0, max: 1.5, step: 0.1, value: st.penSensitivity, oninput: (e) => { e.target.nextSibling.textContent = e.target.value; }, onchange: (e) => set('penSensitivity', +e.target.value, false) }), h('span', { class: 'size-lbl' }, st.penSensitivity)), '0 = 필압 무시(균일한 굵기), 1 = 기본, 1.5 = 강하게'),
       Row('손가락으로 그리기', toggle('fingerDraw'), '전자펜이 감지되면 손바닥 오작동 방지를 위해 손가락은 자동으로 이동/확대 전용이 됩니다.'),
       Row('기본 펜 굵기', sel('penSize', [[2, '가늘게'], [4, '보통'], [6, '굵게'], [10, '아주 굵게']], false))),
+    viewRecognitionSettings(Row, sel),
     h('section', { class: 'card' }, h('h3', {}, '🔒 보안'),
       Row('마스터 비밀번호', h('div', { class: 'row' }, S.master ? h('button', { class: 'btn small', onclick: changeMaster }, '변경') : h('button', { class: 'btn small primary', onclick: async () => { await ensureMaster(); render(); } }, '설정')), S.master ? '설정됨 · AES-256-GCM / PBKDF2 310,000회' : '잠긴 노트와 앱 잠금에 사용'),
       Row('앱 실행 시 잠금', h('input', { type: 'checkbox', class: 'switch', checked: st.appLock, onchange: async (e) => { if (e.target.checked && !(await ensureMaster())) { e.target.checked = false; return; } set('appLock', e.target.checked, false); } }), '앱을 열 때 마스터 비밀번호 요구'),
@@ -782,6 +802,9 @@ function viewImport() {
       h('label', { class: 'field' }, h('span', {}, '백업 비밀번호'), pwIn),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: runColorNote }, '분석')), out,
       h('p', { class: 'muted small' }, '※ ColorNote 백업 형식은 공개 문서가 없는 비공식 형식이므로, 앱 버전에 따라 일부 파일은 인식되지 않을 수 있습니다. 이 경우 ColorNote에서 노트를 "텍스트로 공유/내보내기" 하여 .txt 가져오기를 사용하세요.')),
+    h('section', { class: 'card' }, h('h3', {}, '📸 캡처·사진에서 텍스트 추출'),
+      h('p', { class: 'muted small' }, isNative ? '갤러리의 스크린샷/사진을 고르거나, 다른 앱의 "공유 → WARPS Note"로 보내면 화면의 텍스트만 깔끔하게 정리해 노트로 저장합니다.' : '스크린샷/사진을 고르면 화면의 텍스트만 깔끔하게 정리해 노트로 저장합니다. (웹에서는 Claude API 키 필요)'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => pickImagesForOCR() }, '이미지 선택'))),
     h('section', { class: 'card' }, h('h3', {}, '📄 텍스트 파일 가져오기'), h('p', { class: 'muted small' }, '.txt / .md 파일 각각을 하나의 노트로 만듭니다. 첫 줄이 제목이 됩니다.'), txtIn,
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
         const arr = [];
@@ -830,7 +853,10 @@ function renderSyncBadge() {
 async function connectGoogle() {
   try {
     if (!S.settings.gClientId) { go('settings'); toast('먼저 Google OAuth Client ID를 입력하세요', 4000); return; }
-    if (!gdrive.isSignedIn()) await gdrive.signIn(S.settings.gClientId, { prompt: S.profile.google ? '' : 'consent' });
+    if (!gdrive.isSignedIn()) {
+      if (isNative) { const t = await nativeGoogleToken(S.settings.gClientId, ['https://www.googleapis.com/auth/drive.appdata']); gdrive.setToken(t.token, t.expiresIn); }
+      else await gdrive.signIn(S.settings.gClientId, { prompt: S.profile.google ? '' : 'consent' });
+    }
     const info = await gdrive.userInfo();
     S.profile.google = { email: info.email, name: info.name, picture: info.picture, sub: info.sub };
     if (!S.profile.email) S.profile.email = info.email; if (!S.profile.name) S.profile.name = info.name || ''; if (!S.profile.avatar && info.picture) S.profile.avatar = info.picture;
@@ -840,7 +866,7 @@ async function connectGoogle() {
 }
 async function disconnectGoogle() {
   if (!(await confirmDialog('Google 계정 연결을 해제할까요? 이 기기의 노트는 그대로 유지됩니다.'))) return;
-  gdrive.signOut(); S.profile.google = null; S.sync.state = 'off'; await db.set('profile', S.profile); render();
+  gdrive.signOut(); if (isNative) nativeGoogleLogout(); S.profile.google = null; S.sync.state = 'off'; await db.set('profile', S.profile); render();
 }
 let syncing = false;
 async function syncNow() {
@@ -899,7 +925,8 @@ function bindGlobal() {
       if (S.settings.appLock) appLockGate();
     }
   });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(S.settings));
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { applyTheme(S.settings); setStatusBar(themeBar()); });
+  new MutationObserver(() => setStatusBar(themeBar())).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
   window.addEventListener('beforeunload', () => { S.open?.saveNow.flush?.(); });
   // auto-lock open locked note
   setInterval(() => { if (S.open?.work.locked && !sessionValid()) { closeEditor(); lockSession(); sessionPassword = null; toast('자동 잠금되었습니다'); } }, 15000);
@@ -907,11 +934,145 @@ function bindGlobal() {
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.openNote) { const n = S.notes.find((x) => x.id === e.data.openNote); if (n) openNote(n); } });
 }
 
+// ---------------- recognition: handwriting -> text / math, screenshot -> text ----------------
+function busy(msg) {
+  const el = h('div', { class: 'busy-overlay', role: 'status' }, h('div', { class: 'busy-box' }, h('div', { class: 'spinner' }), h('div', {}, msg)));
+  document.body.append(el); return () => el.remove();
+}
+async function recognizeWithProgress(pad, mode) {
+  if (!pad.data.strokes.length) { toast('먼저 손글씨를 쓰세요'); return null; }
+  if ((mode === 'math' || !isNative || S.settings.inkEngine === 'claude') && !S.settings.claudeKey) { needKey(mode === 'math' ? '손글씨 수식 인식' : '손글씨 인식'); return null; }
+  const done = busy(mode === 'math' ? '수식을 인식하는 중…' : '손글씨를 인식하는 중…');
+  try {
+    const blob = await pad.toBlob(1, '#ffffff', true, '#111111');
+    return await recognizeHandwriting({ mode, strokes: pad.inkStrokes(), pngDataURL: await readFileAs(blob), settings: S.settings });
+  } catch (e) { toast('인식 실패: ' + (e.message || e), 4500); return null; } finally { done(); }
+}
+function needKey(feature) {
+  modal({ title: 'AI 인식 설정 필요', body: h('div', { class: 'stack' }, h('p', {}, `${feature}에는 Anthropic(Claude) API 키가 필요합니다.`),
+    isNative ? h('p', { class: 'muted small' }, '손글씨 → 텍스트와 캡처 → 텍스트는 Android 기기 내 인식(키 불필요)으로도 동작합니다. 수식 인식만 키가 필요합니다.') : h('p', { class: 'muted small' }, 'Android 앱에서는 손글씨·캡처 텍스트 인식이 기기 안에서(키 없이) 동작합니다.')),
+  buttons: [{ label: '닫기' }, { label: '설정으로 이동', primary: true, value: () => { closeEditor(); go('settings'); } }] });
+}
+async function recognizeFromPad(pad, mode, work, embedded) {
+  const r = await recognizeWithProgress(pad, mode); if (!r) return;
+  if (mode === 'math') {
+    const tex = await mathDialog(r.latex, null, { engine: r.engine, actions: !embedded });
+    if (tex && !embedded) await mathToNote(tex, work);
+    return;
+  }
+  const out = await resultDialog(r, 'text', { allowSave: !embedded });
+  if (!out) return;
+  if (out.action === 'save') { work.recognized = [work.recognized, out.text].filter(Boolean).join('\n'); S.open?.saveNow(); toast('인식 결과를 노트에 저장했습니다 (검색 가능)'); }
+  if (out.action === 'newnote') await createTextNote(work.title ? `${work.title} (텍스트)` : '손글씨 변환', textToHTML(out.text));
+}
+async function mathToNote(tex, work) {
+  const html = `<div><span class="math-tex" contenteditable="false" data-tex="${escapeHTML(tex)}">$${escapeHTML(tex)}$</span></div>`;
+  await createTextNote(work?.title ? `${work.title} (수식)` : '수식', html);
+}
+async function createTextNote(title, html, extra = {}) {
+  const now = Date.now();
+  const n = { id: uid(), type: 'text', title, html, color: S.settings.defaultColor, createdAt: now, updatedAt: now, pinned: false, archived: false, trashedAt: null, tags: [], folderId: S.folder || null, ...extra };
+  await saveNote(n); await closeEditor(false); render(); openNote(n); return n;
+}
+// Editable result dialog. Returns {action, text}
+function resultDialog(r, kind, { allowSave = false } = {}) {
+  const ta = h('textarea', { class: 'input mono-ish', rows: 8 }, r.text || '');
+  const alts = (r.alternatives || []).length ? h('div', { class: 'row wrap' }, h('span', { class: 'muted small' }, '다른 후보:'), r.alternatives.map((a) => h('button', { class: 'btn small ghost', onclick: () => { ta.value = a; } }, a))) : null;
+  return modal({ title: '인식 결과', body: h('div', { class: 'stack' }, h('div', { class: 'muted small' }, `엔진: ${r.engine} · 필요하면 직접 고친 뒤 사용하세요`), ta, alts), buttons: [
+    { label: '복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } },
+    allowSave ? { label: '이 노트에 저장', value: () => ({ action: 'save', text: ta.value }) } : null,
+    { label: allowSave ? '새 텍스트 노트로' : '삽입', primary: true, value: () => ({ action: allowSave ? 'newnote' : 'insert', text: ta.value }) },
+  ].filter(Boolean) });
+}
+// Formula dialog: LaTeX textarea + live KaTeX preview + "write by hand"
+async function mathDialog(tex = '', done = null, { engine = '', actions = false } = {}) {
+  const ta = h('textarea', { class: 'input mono', rows: 3, placeholder: '예: \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}' }, tex || '');
+  const preview = h('div', { class: 'math-preview' });
+  const upd = debounce(() => { if (ta.value.trim()) renderMath(preview, ta.value, true).catch(() => { preview.textContent = '수식 오류'; }); else preview.textContent = '미리보기'; }, 200);
+  ta.addEventListener('input', upd); upd();
+  const snippets = [['분수', '\\frac{a}{b}'], ['루트', '\\sqrt{x}'], ['제곱', 'x^{2}'], ['아래첨자', 'x_{i}'], ['합', '\\sum_{i=1}^{n}'], ['적분', '\\int_{a}^{b} f(x)\\,dx'], ['극한', '\\lim_{x \\to 0}'], ['행렬', '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}'], ['±', '\\pm'], ['≤', '\\le'], ['≠', '\\neq'], ['π', '\\pi'], ['θ', '\\theta'], ['∞', '\\infty']];
+  const snip = h('div', { class: 'row wrap' }, snippets.map(([l, s]) => h('button', { class: 'btn small ghost', type: 'button', onclick: () => { const p = ta.selectionStart ?? ta.value.length; ta.value = ta.value.slice(0, p) + s + ta.value.slice(ta.selectionEnd ?? p); ta.focus(); upd(); } }, l)));
+  const handBtn = h('button', { class: 'btn', type: 'button', onclick: async () => {
+    const data = { sketch: { bg: 'grid', strokes: [], h: 700 } }; const body = h('div', { class: 'sketch-modal-body' }); let pad;
+    const ok = await modal({ title: '수식을 손으로 쓰세요', full: true, body, onOpen: () => { pad = buildSketch(body, data, () => {}, { embedded: true }); }, buttons: [{ label: '취소', value: false }, { label: '인식', primary: true, value: true }] });
+    if (ok) { const r = await recognizeWithProgress(pad, 'math'); if (r) { ta.value = r.latex; upd(); } }
+    pad?.destroy();
+  } }, '✍ 손으로 쓰기');
+  const v = await modal({ title: '수식', wide: true, body: h('div', { class: 'stack' }, engine ? h('div', { class: 'muted small' }, `엔진: ${engine} · LaTeX를 직접 고칠 수 있습니다`) : null, preview, ta, snip, h('div', { class: 'row' }, handBtn)),
+    buttons: [{ label: '취소', value: null }, { label: 'LaTeX 복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } }, { label: actions ? '새 노트로 저장' : '확인', primary: true, value: () => ta.value.trim() }] });
+  if (v && done) done(v);
+  return v;
+}
+// Screenshot / photo -> clean text
+async function runOCR(src) {
+  const wantsClaude = !isNative || S.settings.ocrEngine === 'claude';
+  if (wantsClaude && !S.settings.claudeKey) { needKey('이미지 텍스트 추출'); return null; }
+  const done = busy('이미지에서 텍스트를 추출하는 중…');
+  try { return await ocrImage({ dataURL: src, settings: S.settings }); }
+  catch (e) { toast('텍스트 추출 실패: ' + (e.message || e), 4500); return null; } finally { done(); }
+}
+async function ocrToNote(src) {
+  const r = await runOCR(src); if (!r) return;
+  const titleIn = h('input', { class: 'input', value: r.title || '캡처 텍스트' });
+  const ta = h('textarea', { class: 'input', rows: 12 }, r.text);
+  const keep = h('input', { type: 'checkbox', checked: S.settings.ocrKeepImage });
+  const again = isNative && S.settings.claudeKey && r.engine.startsWith('ML Kit') ? h('button', { class: 'btn small', onclick: async () => { const r2 = await (async () => { const d = busy('AI로 다시 정리하는 중…'); try { return await ocrImage({ dataURL: src, settings: S.settings, engine: 'claude' }); } catch (e) { toast(e.message); return null; } finally { d(); } })(); if (r2) { ta.value = r2.text; titleIn.value = r2.title; } } }, '✨ AI로 더 깔끔하게') : null;
+  const ok = await modal({ title: '추출된 텍스트', wide: true, body: h('div', { class: 'stack' }, h('div', { class: 'muted small' }, `엔진: ${r.engine}`), titleIn, ta, h('label', { class: 'check' }, keep, ' 원본 이미지도 노트에 첨부'), again),
+    buttons: [{ label: '취소', value: false }, { label: '복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } }, { label: '노트로 저장', primary: true, value: true }] });
+  if (!ok) return;
+  S.settings.ocrKeepImage = keep.checked; saveSettings();
+  const html = textToHTML(ta.value) + (keep.checked ? `<div><br></div><img src="${src}" class="note-img" data-w="60"><div><br></div>` : '');
+  await createTextNote(titleIn.value.trim() || '캡처 텍스트', html, { tags: ['캡처'] });
+}
+function pickImagesForOCR() {
+  const inp = h('input', { type: 'file', accept: 'image/*', multiple: true });
+  inp.onchange = async () => { for (const f of inp.files) await ocrToNote(await compressImage(f, 2400, 0.92)); };
+  inp.click();
+}
+// Content shared from other apps (Android "Share → WARPS Note")
+async function handleShared(d) {
+  if (!d?.kind) return;
+  if (d.kind === 'image' && d.base64) await ocrToNote(`data:${d.mimeType || 'image/png'};base64,${d.base64}`);
+  else if (d.kind === 'text' && d.text) await createTextNote(d.subject || d.text.split('\n')[0].slice(0, 40), textToHTML(d.text), { tags: ['공유'] });
+}
+// Android back button: close the top-most layer first
+function handleBack() {
+  const iv = $('.image-viewer'); if (iv) { iv.querySelector('[aria-label="닫기"]')?.click(); return true; }
+  const pm = $('.pop-menu'); if (pm) { pm.remove(); return true; }
+  const md = [...document.querySelectorAll('.modal-wrap')].pop(); if (md) { const x = md.querySelector('.modal-head .icon-btn'); if (x) x.click(); else md.remove(); return true; }
+  if (S.open) { closeEditor(); return true; }
+  if (document.body.classList.contains('drawer-open')) { document.body.classList.remove('drawer-open'); return true; }
+  if (S.view !== 'all' || S.folder || S.q) { S.folder = null; S.q = ''; $('#search').value = ''; go('all'); return true; }
+  return false;
+}
+function themeBar() {
+  const cs = getComputedStyle(document.documentElement);
+  return { dark: document.documentElement.dataset.theme === 'dark', color: cs.getPropertyValue('--surface').trim() || '#ffffff' };
+}
+function viewRecognitionSettings(Row, sel) {
+  const st = S.settings;
+  const keyIn = h('input', { class: 'input', type: 'password', value: st.claudeKey, placeholder: 'sk-ant-…', autocomplete: 'off', onchange: async (e) => { st.claudeKey = e.target.value.trim(); await saveSettings(); toast(st.claudeKey ? 'API 키를 저장했습니다 (이 기기에만)' : 'API 키를 삭제했습니다'); } });
+  return h('section', { class: 'card' }, h('h3', {}, '🤖 인식 (손글씨 · 수식 · 캡처)'),
+    h('div', { class: 'rec-table' },
+      h('div', {}, h('b', {}, '손글씨 → 텍스트'), h('span', {}, isNative ? '기기 내 ML Kit (오프라인·무료) / Claude' : 'Claude')),
+      h('div', {}, h('b', {}, '손글씨 → 수식'), h('span', {}, 'Claude → LaTeX (KaTeX로 표시)')),
+      h('div', {}, h('b', {}, '캡처·사진 → 텍스트'), h('span', {}, isNative ? '기기 내 ML Kit 한국어 OCR + 자동 정리 / Claude' : 'Claude'))),
+    h('label', { class: 'field' }, h('span', {}, 'Anthropic API 키 (수식 인식·AI 정리용)'), h('div', { class: 'row' }, keyIn, h('button', { class: 'btn small', type: 'button', onclick: () => { keyIn.type = keyIn.type === 'password' ? 'text' : 'password'; } }, '보기'))),
+    h('p', { class: 'muted small' }, 'console.anthropic.com에서 발급합니다. 키는 이 기기에만 저장되며 동기화·백업에 포함되지 않습니다. 인식할 때 손글씨/캡처 이미지가 Anthropic API로 전송되고, 사용량만큼 요금이 부과됩니다.'),
+    Row('AI 모델', sel('claudeModel', CLAUDE_MODELS, false)),
+    isNative ? Row('손글씨 텍스트 인식 엔진', sel('inkEngine', [['auto', '기기 내 우선 (오프라인)'], ['claude', '항상 Claude (정확도↑)']], false)) : null,
+    isNative ? Row('손글씨 언어 (기기 내)', sel('inkLang', [['ko', '한국어'], ['en-US', '영어'], ['ja', '일본어'], ['zh-Hani-CN', '중국어(간체)']], false), '처음 사용할 때 언어 모델(약 20MB)을 내려받습니다') : null,
+    isNative ? Row('캡처 텍스트 추출 엔진', sel('ocrEngine', [['auto', '기기 내 (오프라인)'], ['claude', 'Claude (UI 제거·문단 정리 우수)']], false)) : null);
+}
+
 export async function boot() {
   await load(); applyTheme(S.settings);
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!isNative && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  document.documentElement.classList.toggle('native', isNative);
   await appLockGate();
   bindGlobal(); await purgeTrash(); render(); checkReminders();
+  initNative({ onBack: handleBack, onShare: handleShared, onNotificationTap: (id) => { const n = S.notes.find((x) => x.id === id); if (n) openNote(n); }, theme: themeBar() });
+  if (isNative) for (const n of S.notes) if (n.reminder && !n.reminder.done) scheduleReminder({ ...n, preview: notePlainText(n) }).catch(() => {});
   const p = new URLSearchParams(location.search);
   if (p.get('new')) newNote(p.get('new') === 'checklist' ? 'checklist' : p.get('new') === 'sketch' ? 'sketch' : 'text');
   if (p.get('note')) { const n = S.notes.find((x) => x.id === p.get('note')); if (n) openNote(n); }

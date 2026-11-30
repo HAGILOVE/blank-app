@@ -29,7 +29,8 @@ export const gdrive = {
       tokenClient.requestAccessToken({ prompt });
     });
   },
-  signOut() { if (token) google.accounts.oauth2.revoke?.(token, () => {}); token = null; expiresAt = 0; },
+  setToken(t, expiresInSec = 3300) { token = t; expiresAt = Date.now() + expiresInSec * 1000; },
+  signOut() { if (token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke?.(token, () => {}); token = null; expiresAt = 0; },
   async api(url, opts = {}) {
     if (!this.isSignedIn()) throw Object.assign(new Error('Google 로그인이 필요합니다'), { code: 'auth' });
     const r = await fetch(url, { ...opts, headers: { Authorization: `Bearer ${token}`, ...(opts.headers || {}) } });

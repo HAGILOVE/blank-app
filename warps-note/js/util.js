@@ -56,7 +56,7 @@ export const b64 = {
 // --- HTML sanitizer (allowlist). Everything rendered from storage/sync/paste goes through this.
 const ALLOWED_TAGS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'DEL', 'SUB', 'SUP', 'MARK', 'SPAN', 'FONT', 'P', 'DIV', 'BR', 'HR',
   'H1', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'A', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'LABEL', 'INPUT', 'FIGURE', 'FIGCAPTION']);
-const ALLOWED_ATTR = new Set(['style', 'href', 'src', 'alt', 'color', 'size', 'face', 'class', 'data-sketch', 'data-w', 'type', 'checked', 'colspan', 'rowspan', 'contenteditable', 'title']);
+const ALLOWED_ATTR = new Set(['style', 'href', 'src', 'alt', 'color', 'size', 'face', 'class', 'data-sketch', 'data-w', 'data-tex', 'type', 'checked', 'colspan', 'rowspan', 'contenteditable', 'title']);
 const SAFE_STYLE = /^(color|background-color|background|text-decoration(-line|-style|-color|-thickness)?|text-underline-offset|font-(weight|style|size|family)|text-align|width|max-width|margin-left|padding-left|line-height|letter-spacing|border-radius)$/i;
 export function sanitizeHTML(html) {
   const doc = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html');
@@ -120,11 +120,10 @@ export async function compressImage(file, maxSide = 2000, quality = 0.85) {
   return c.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', quality);
 }
 
-export function download(name, data, type = 'application/octet-stream') {
+export async function download(name, data, type = 'application/octet-stream') {
   const blob = data instanceof Blob ? data : new Blob([data], { type });
-  const a = h('a', { href: URL.createObjectURL(blob), download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  const { saveFile } = await import('./platform.js');
+  try { await saveFile(name, blob); } catch (e) { if (!/cancel/i.test(String(e?.message))) toast('저장 실패: ' + (e?.message || e)); }
 }
 
 let toastTimer;

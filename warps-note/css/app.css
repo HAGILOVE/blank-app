@@ -236,3 +236,17 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 
 @media print { #sidebar, #appbar, #fab { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* recognition */
+.tb-btn.rec { font-size: .85rem; font-weight: 600; padding: 0 10px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.busy-overlay { position: fixed; inset: 0; z-index: 250; background: rgba(10,12,20,.45); display: grid; place-items: center; }
+.busy-box { background: var(--surface); color: var(--text); padding: 22px 28px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.spinner { width: 34px; height: 34px; border: 4px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+.math-preview { min-height: 64px; display: grid; place-items: center; padding: 12px; background: var(--surface2); border-radius: 12px; overflow-x: auto; font-size: 1.2rem; }
+.input.mono, textarea.mono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+.rich-area .math-tex { display: inline-block; padding: 0 3px; border-radius: 4px; cursor: pointer; }
+.rich-area .math-tex:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.rec-table { display: grid; gap: 6px; font-size: .86rem; }
+.rec-table > div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--surface2); border-radius: 8px; flex-wrap: wrap; }
+.rec-table span { color: var(--muted); }
+.np.sketch .np-text { margin-top: 6px; }
