@@ -2,6 +2,10 @@
 // On Android, native plugins replace browser features that WebView lacks (downloads, share,
 // Google OAuth popups, background alarms, external links).
 export const isNative = !!(window.Capacitor?.isNativePlatform?.());
+export const isDesktop = !!window.warpsDesktop; // Windows app (Electron)
+export async function desktopGoogleToken(clientId, clientSecret, scopes) {
+  return window.warpsDesktop.googleAuth({ clientId, clientSecret, scopes });
+}
 let nativeP = null;
 export const native = () => (nativeP ||= import('../vendor/native.js'));
 

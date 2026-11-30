@@ -9,13 +9,14 @@ import { renderCalendar, noteDays } from './calendar.js';
 import { gdrive, mergeData } from './gdrive.js';
 import { importColorNoteFile } from './colornote.js';
 import { THEMES, NOTE_COLORS, ACCENTS, FONT_CHOICES, applyTheme } from './themes.js';
-import { isNative, shareText, openExternal, scheduleReminder, cancelReminder, nativeGoogleToken, nativeGoogleLogout, initNative, setStatusBar } from './platform.js';
+import { isNative, isDesktop, desktopGoogleToken, shareText, openExternal, scheduleReminder, cancelReminder, nativeGoogleToken, nativeGoogleLogout, initNative, setStatusBar } from './platform.js';
 import { recognizeHandwriting, ocrImage, renderMath, CLAUDE_MODELS } from './recognize.js';
 
 const DEFAULT_SETTINGS = {
   theme: 'auto', accent: null, font: 'system', fontScale: 100, density: 'comfortable', layout: 'grid', sort: 'updated',
   defaultColor: 2, weekStart: 0, autoLockMin: 5, appLock: false, trashDays: 30,
   penSensitivity: 1, fingerDraw: true, penSize: 4, gClientId: '', autoSync: true, showPreview: true,
+  gDesktopClientId: '', gDesktopSecret: '',
   claudeKey: '', claudeModel: 'claude-opus-5-5', inkEngine: 'auto', inkLang: 'ko', ocrEngine: 'auto', ocrKeepImage: true,
 };
 const DEFAULT_PROFILE = { name: '', nickname: '', email: '', phone: '', birthday: '', org: '', title: '', homepage: '', bio: '', avatar: '', signature: '', updatedAt: 0, google: null };
@@ -736,7 +737,11 @@ function viewSettings() {
       Row('자동 잠금', sel('autoLockMin', [[1, '1분'], [5, '5분'], [15, '15분'], [60, '1시간'], [0, '앱을 닫을 때까지']], false), '잠긴 노트를 연 뒤 다시 잠기는 시간'),
       Row('지금 잠그기', h('button', { class: 'btn small', onclick: () => { lockSession(); sessionPassword = null; toast('잠금 세션을 종료했습니다'); } }, '잠금'))),
     h('section', { class: 'card' }, h('h3', {}, '☁️ Google 동기화'),
-      h('label', { class: 'field' }, h('span', {}, 'Google OAuth Client ID'), clientIn),
+      isDesktop ? h('div', { class: 'stack' },
+        h('label', { class: 'field' }, h('span', {}, '데스크톱 OAuth 클라이언트 ID (Windows 앱용)'), h('input', { class: 'input', value: st.gDesktopClientId, placeholder: 'xxxx.apps.googleusercontent.com', onchange: (e) => set('gDesktopClientId', e.target.value.trim(), false) })),
+        h('label', { class: 'field' }, h('span', {}, '데스크톱 클라이언트 보안 비밀번호'), h('input', { class: 'input', type: 'password', value: st.gDesktopSecret, onchange: (e) => set('gDesktopSecret', e.target.value.trim(), false) })),
+        h('p', { class: 'muted small' }, 'Google Cloud Console에서 OAuth 클라이언트 ID 유형을 "데스크톱 앱"으로 만들어 입력하세요. 로그인은 기본 브라우저에서 진행됩니다.'))
+        : h('label', { class: 'field' }, h('span', {}, 'Google OAuth Client ID'), clientIn),
       h('details', { class: 'help' }, h('summary', {}, 'Client ID 발급 방법'), h('ol', {},
         h('li', {}, 'Google Cloud Console → 새 프로젝트 생성'), h('li', {}, 'API 및 서비스 → 라이브러리 → "Google Drive API" 사용 설정'),
         h('li', {}, 'OAuth 동의 화면 구성 (외부, 테스트 사용자에 내 Gmail 추가)'), h('li', {}, '사용자 인증 정보 → OAuth 클라이언트 ID → 웹 애플리케이션'),
@@ -852,9 +857,15 @@ function renderSyncBadge() {
 }
 async function connectGoogle() {
   try {
-    if (!S.settings.gClientId) { go('settings'); toast('먼저 Google OAuth Client ID를 입력하세요', 4000); return; }
+    if (!S.settings.gClientId && !isDesktop) { go('settings'); toast('먼저 Google OAuth Client ID를 입력하세요', 4000); return; }
     if (!gdrive.isSignedIn()) {
       if (isNative) { const t = await nativeGoogleToken(S.settings.gClientId, ['https://www.googleapis.com/auth/drive.appdata']); gdrive.setToken(t.token, t.expiresIn); }
+      else if (isDesktop) {
+        if (!S.settings.gDesktopClientId) { go('settings'); toast('설정 > Google 동기화에 데스크톱 OAuth 클라이언트 ID를 입력하세요', 4500); return; }
+        toast('브라우저에서 Google 로그인을 완료하세요', 4000);
+        const t = await desktopGoogleToken(S.settings.gDesktopClientId, S.settings.gDesktopSecret, ['https://www.googleapis.com/auth/drive.appdata', 'openid', 'email', 'profile']);
+        gdrive.setToken(t.token, t.expiresIn);
+      }
       else await gdrive.signIn(S.settings.gClientId, { prompt: S.profile.google ? '' : 'consent' });
     }
     const info = await gdrive.userInfo();
@@ -1067,8 +1078,9 @@ function viewRecognitionSettings(Row, sel) {
 
 export async function boot() {
   await load(); applyTheme(S.settings);
-  if (!isNative && 'serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!isNative && !isDesktop && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
   document.documentElement.classList.toggle('native', isNative);
+  document.documentElement.classList.toggle('desktop', isDesktop);
   await appLockGate();
   bindGlobal(); await purgeTrash(); render(); checkReminders();
   initNative({ onBack: handleBack, onShare: handleShared, onNotificationTap: (id) => { const n = S.notes.find((x) => x.id === id); if (n) openNote(n); }, theme: themeBar() });

@@ -165,3 +165,7 @@ cython_debug/
 # WARPS Note build outputs
 warps-note/node_modules/
 warps-note/www/
+
+warps-note/desktop/node_modules/
+warps-note/desktop/www/
+warps-note/desktop/dist/

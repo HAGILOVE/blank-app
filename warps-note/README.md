@@ -30,8 +30,21 @@ cd warps-note && npm install && npm run serve
 1. 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정함.
 2. `main` 브랜치에 push하면 `.github/workflows/pages.yml`이 `warps-note/` 폴더를 배포함.
 
+## 설치 파일 받기 (Windows · Android)
+https://github.com/HAGILOVE/blank-app/releases/tag/android-latest 에서 받으면 됨. `warps-note/`가 바뀐 상태로 push할 때마다 GitHub Actions(`.github/workflows/build-apps.yml`)가 새로 빌드해 올림.
+- **Windows**: `WARPS-Note-Windows.zip` → `WARPS-Note-Setup-<버전>.exe` 실행. 코드 서명 인증서가 없어 SmartScreen 경고가 나오면 "추가 정보 → 실행"을 누름.
+- **Android**: `WARPS-Note-Android.zip` → APK 설치("알 수 없는 앱 설치" 허용 필요).
+
+## Windows 앱
+- 웹앱을 Electron으로 감싼 앱임(`warps-note/desktop/`). 필압 펜(Windows Ink), 오프라인 사용, 파일 저장, 인쇄를 지원함.
+- 손글씨·캡처 인식은 Windows에서는 Claude API 키로 동작함(ML Kit는 Android 전용).
+- Google 동기화: Cloud Console에서 OAuth 클라이언트 유형 **데스크톱 앱**을 만들어 클라이언트 ID와 보안 비밀번호를 앱 설정에 입력함. 로그인은 기본 브라우저에서 진행됨.
+- 직접 빌드(Windows PC에서):
+  ```bash
+  cd warps-note && npm install && npm run build && cd desktop && npm install && npm run dist
+  ```
+
 ## Android 앱 (APK)
-- `warps-note/`가 바뀐 상태로 push하면 GitHub Actions(`.github/workflows/android.yml`)가 APK를 빌드함. Actions → 해당 실행 → Artifacts의 `warps-note-apk`를 내려받아 휴대폰에 설치하면 됨(알 수 없는 앱 설치 허용 필요).
 - 직접 빌드하려면 Android Studio(SDK)와 JDK 21을 설치한 뒤 실행함:
   ```bash
   cd warps-note && npm install && npm run android:apk

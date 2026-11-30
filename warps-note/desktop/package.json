@@ -1,0 +1,58 @@
+{
+  "name": "warps-note-desktop",
+  "productName": "WARPS Note",
+  "version": "1.1.0",
+  "description": "WARPS Note for Windows",
+  "author": "WARPS",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "prepare-www": "node copy-www.cjs",
+    "start": "npm run prepare-www && electron .",
+    "dist": "npm run prepare-www && electron-builder --win nsis --x64 --publish never",
+    "smoke": "node smoke.cjs"
+  },
+  "build": {
+    "appId": "com.warps.note",
+    "productName": "WARPS Note",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "icon.png",
+      "www/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png",
+      "artifactName": "WARPS-Note-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WARPS Note",
+      "installerLanguages": [
+        "ko_KR",
+        "en_US"
+      ],
+      "language": "1042"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.65.1"
+  }
+}

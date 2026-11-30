@@ -1,0 +1,107 @@
+name: Build WARPS Note installers (Android + Windows)
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['warps-note/**', '.github/workflows/build-apps.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: warps-note } }
+    env:
+      KS: ${{ secrets.WARPS_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: warps-note/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21', cache: gradle }
+      - run: npm ci && npm run build
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: warps-note/android
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Build signed release APK (only when signing secrets exist)
+        if: ${{ env.KS != '' }}
+        env:
+          WARPS_KEYSTORE_PASSWORD: ${{ secrets.WARPS_KEYSTORE_PASSWORD }}
+          WARPS_KEY_ALIAS: ${{ secrets.WARPS_KEY_ALIAS }}
+          WARPS_KEY_PASSWORD: ${{ secrets.WARPS_KEY_PASSWORD }}
+        working-directory: warps-note/android
+        run: |
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          WARPS_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore" ./gradlew assembleRelease --no-daemon
+      - name: Collect APK
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          mkdir -p "$RUNNER_TEMP/out"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/out/WARPS-Note-$VER.apk"
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/out/WARPS-Note-$VER-release.apk"; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: '${{ runner.temp }}/out', if-no-files-found: error }
+
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: warps-note, shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            warps-note/package-lock.json
+            warps-note/desktop/package-lock.json
+      - run: npm ci && npm run build
+      - name: Build Windows installer
+        working-directory: warps-note/desktop
+        run: npm ci && npm run dist
+      - name: Smoke test (launch the packaged app)
+        working-directory: warps-note/desktop
+        run: npm run smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            warps-note/desktop/dist/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-smoke-screenshot, path: warps-note/desktop/dist/smoke.png, if-no-files-found: ignore }
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # publish installers to the "android-latest" release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: art }
+      - name: Package installers
+        run: |
+          mkdir -p pub
+          APK=$(ls art/android/WARPS-Note-*.apk | grep -v release | head -1)
+          EXE=$(ls art/windows/*.exe | head -1)
+          cp "$APK" pub/; cp "$EXE" pub/
+          printf '%s\r\n' 'WARPS Note - Android' '' '1. APK 파일을 휴대폰으로 옮겨 실행합니다.' '2. "알 수 없는 앱 설치"를 허용합니다.' '3. Play 프로텍트 경고가 나오면 "무시하고 설치"를 누릅니다.' > INSTALL-Android.txt
+          printf '%s\r\n' 'WARPS Note - Windows' '' '1. WARPS-Note-Setup 파일을 더블클릭합니다.' '2. "Windows의 PC 보호" 창이 나오면 "추가 정보" > "실행"을 누릅니다(코드 서명 인증서가 없어 나오는 경고).' '3. 설치 위치를 고르고 설치하면 바탕화면과 시작 메뉴에 WARPS Note가 생깁니다.' > INSTALL-Windows.txt
+          zip -q -j pub/WARPS-Note-Android.zip "$APK" INSTALL-Android.txt
+          zip -q -j pub/WARPS-Note-Windows.zip "$EXE" INSTALL-Windows.txt
+          ls -la pub
+      - name: Publish to release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          TAG=android-latest
+          NOTES="WARPS Note 최신 설치 파일 (커밋 ${GITHUB_SHA::7}, $(date -u +%Y-%m-%d))
+          - Windows: WARPS-Note-Windows.zip (설치 프로그램 .exe 포함)
+          - Android: WARPS-Note-Android.zip (APK 포함)"
+          if gh release view $TAG >/dev/null 2>&1; then
+            gh release edit $TAG --target "$GITHUB_SHA" --title "WARPS Note 설치 파일 (최신 빌드)" --notes "$NOTES"
+          else
+            gh release create $TAG --target "$GITHUB_SHA" --prerelease --title "WARPS Note 설치 파일 (최신 빌드)" --notes "$NOTES"
+          fi
+          gh release upload $TAG pub/* --clobber

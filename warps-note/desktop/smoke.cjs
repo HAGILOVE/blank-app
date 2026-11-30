@@ -1,0 +1,18 @@
+// CI smoke test: launch the packaged Windows app and check the UI works end to end.
+const { _electron } = require('playwright-core');
+const path = require('node:path');
+(async () => {
+  const exe = path.join(__dirname, 'dist', 'win-unpacked', 'WARPS Note.exe');
+  const app = await _electron.launch({ executablePath: exe });
+  const w = await app.firstWindow();
+  const errors = []; w.on('pageerror', (e) => errors.push(e.message));
+  await w.waitForSelector('.nav-item', { timeout: 60000 });
+  await w.click('#fab'); await w.click('text=텍스트 노트');
+  await w.fill('.title-input', '데스크톱 테스트'); await w.click('.rich-area'); await w.keyboard.type('Windows 앱에서 작성');
+  await w.click('button[aria-label="뒤로"]'); await w.waitForSelector('.note-card');
+  const info = await w.evaluate(() => ({ url: location.href, desktop: !!window.warpsDesktop, notes: window.__warps.notes.length }));
+  await w.screenshot({ path: path.join(__dirname, 'dist', 'smoke.png') });
+  console.log('SMOKE', JSON.stringify(info), 'errors:', errors.length ? errors : 'none');
+  await app.close();
+  if (!info.desktop || info.notes !== 1 || errors.length) process.exit(1);
+})().catch((e) => { console.error('SMOKE FAIL', e); process.exit(1); });
