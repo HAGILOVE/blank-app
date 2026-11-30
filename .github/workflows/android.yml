@@ -29,7 +29,10 @@ jobs:
         if: failure()
         run: |
           for a in $(find ~/.gradle/caches -name '*.aar' -path '*mlkit*' -o -name '*.aar' -path '*digital-ink*' | sort -u); do
-            echo "== $a"; d=$(mktemp -d); unzip -q -o "$a" classes.jar -d "$d" 2>/dev/null && unzip -l "$d/classes.jar" | grep -E 'digitalink|text/korean' | grep -v '\$' | awk '{print $4}' | head -60
+            echo "== $a"; d=$(mktemp -d); unzip -q -o "$a" classes.jar -d "$d" 2>/dev/null || continue
+            for c in $(unzip -l "$d/classes.jar" | awk '{print $4}' | grep -E 'digitalink/(recognition|common)/[A-Z][A-Za-z$]*\.class$'); do
+              javap -cp "$d/classes.jar" "${c%.class}" 2>/dev/null | grep -v '^Compiled'
+            done
           done
       - name: Build signed release APK (only when signing secrets exist)
         if: ${{ env.KS != '' }}
