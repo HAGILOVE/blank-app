@@ -1,19 +1,7 @@
-# 🎈 Blank app template
+# WARPS Note
 
-A simple Streamlit app template for you to modify!
+ColorNote 스타일의 노트 PWA. 앱 코드와 사용 설명은 [`warps-note/`](warps-note/README.md) 폴더에 있음.
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://blank-app-template.streamlit.app/)
-
-### How to run it on your own machine
-
-1. Install the requirements
-
-   ```
-   $ pip install -r requirements.txt
-   ```
-
-2. Run the app
-
-   ```
-   $ streamlit run streamlit_app.py
-   ```
+```bash
+cd warps-note && python3 -m http.server 8080
+```

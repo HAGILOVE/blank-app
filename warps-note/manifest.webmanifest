@@ -1,0 +1,23 @@
+{
+  "name": "WARPS Note",
+  "short_name": "WARPS",
+  "description": "색상 노트 · 체크리스트 · 필압 손글씨 · 캘린더 · 잠금 · Google 동기화",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f6fa",
+  "theme_color": "#4f46e5",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "새 텍스트 노트", "url": "./?new=text" },
+    { "name": "새 체크리스트", "url": "./?new=checklist" },
+    { "name": "새 손글씨", "url": "./?new=sketch" }
+  ]
+}
