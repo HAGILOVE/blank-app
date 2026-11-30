@@ -25,6 +25,12 @@ jobs:
       - name: Build debug APK
         working-directory: warps-note/android
         run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: List ML Kit classes (diagnostics on failure)
+        if: failure()
+        run: |
+          for a in $(find ~/.gradle/caches -name '*.aar' -path '*mlkit*' -o -name '*.aar' -path '*digital-ink*' | sort -u); do
+            echo "== $a"; d=$(mktemp -d); unzip -q -o "$a" classes.jar -d "$d" 2>/dev/null && unzip -l "$d/classes.jar" | grep -E 'digitalink|text/korean' | grep -v '\$' | awk '{print $4}' | head -60
+          done
       - name: Build signed release APK (only when signing secrets exist)
         if: ${{ env.KS != '' }}
         env:
