@@ -1,5 +1,5 @@
 // Offline-first service worker: app shell cached, network for Google APIs.
-const CACHE = 'warps-note-v3';
+const CACHE = 'warps-note-v4';
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/crypto.js', 'js/md5.js', 'js/colornote.js', 'js/sketch.js', 'js/editor.js', 'js/ui.js', 'js/calendar.js', 'js/gdrive.js', 'js/themes.js',
   'js/platform.js', 'js/recognize.js', 'js/markdown.js', 'vendor/anthropic.js', 'vendor/katex.js', 'vendor/katex.min.css'];

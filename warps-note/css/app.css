@@ -275,3 +275,16 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .ob-ico { width: 74px; height: 74px; border-radius: 22px; background: color-mix(in srgb, var(--accent) 16%, transparent); display: grid; place-items: center; font-size: 2.1rem; font-weight: 700; color: var(--accent); }
 .onboard h2 { margin: 6px 0 0; font-size: 1.2rem; } .onboard p { margin: 0; color: var(--muted); line-height: 1.6; max-width: 380px; }
 .ob-dots { display: flex; gap: 6px; margin: 6px 0; } .ob-dots span { width: 8px; height: 8px; border-radius: 50%; background: var(--border); } .ob-dots span.on { background: var(--accent); width: 20px; border-radius: 4px; }
+
+/* v1.2.1: labelled eraser, sketch toolbar wraps on phones */
+.tb-lbl { display: inline-flex; align-items: center; gap: 3px; } .tb-lbl small { font-size: .74rem; font-weight: 600; }
+.tb-btn.tool:has(.tb-lbl) { padding: 0 8px; }
+@media (max-width: 860px) {
+  .sketch-toolbar { flex-wrap: wrap; overflow-x: visible; row-gap: 4px; }
+  .sketch-toolbar .tb-sep { display: none; }
+  .size-wrap input { width: 70px; }
+}
+/* appbar must fit phone widths (otherwise the page zooms out and the + button leaves the screen) */
+.search { min-width: 0; } .search input { width: 100%; min-width: 0; }
+@media (max-width: 420px) { #appbar .icon-btn { min-width: 34px; padding: 0 4px; } .brand { max-width: 28vw; } }
+.row.center { flex-wrap: wrap; } .empty .row .btn { white-space: normal; }

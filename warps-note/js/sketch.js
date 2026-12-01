@@ -58,8 +58,13 @@ export class SketchPad {
     this.view.y = Math.min(m, Math.max(Math.min(0, this.ch - ph - m), this.view.y));
   }
   emitView() { this.onView?.(this.view.s); }
-  toPage(e) { const r = this.live.getBoundingClientRect(); return [(e.clientX - r.left - this.view.x) / this.view.s, (e.clientY - r.top - this.view.y) / this.view.s]; }
-  local(e) { const r = this.live.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  toPage(e) { const [lx, ly] = this.local(e); return [(lx - this.view.x) / this.view.s, (ly - this.view.y) / this.view.s]; }
+  // Position relative to the drawing canvas. offsetX/offsetY come from the browser's own hit-testing, so they stay
+  // correct when the soft keyboard shifts the visual viewport (clientX vs getBoundingClientRect can disagree then).
+  local(e) {
+    if (e.target === this.live && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)) return [e.offsetX, e.offsetY];
+    const r = this.live.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top];
+  }
 
   // ---------- input ----------
   bindEvents() {
@@ -77,7 +82,14 @@ export class SketchPad {
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
   down(e) {
-    e.preventDefault(); try { this.live.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
+    e.preventDefault();
+    // A text field still has focus (soft keyboard open): close the keyboard first and skip this touch,
+    // because the layout jumps while the keyboard hides and the stroke would land in the wrong place.
+    const ae = document.activeElement;
+    if (this.dismissKeyboard !== false && ae && ae !== document.body && (ae.matches?.('input, textarea, select') || ae.isContentEditable) && !this.host.contains(ae)) {
+      ae.blur(); this.onKeyboardDismiss?.(); return;
+    }
+    try { this.live.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
     if (e.pointerType === 'pen') this.penSeen = true;
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
     const touches = [...this.pointers.values()].filter((p) => p.type === 'touch');

@@ -1,6 +1,6 @@
 {
   "name": "warps-note",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "WARPS Note — notes, pressure-sensitive handwriting, handwriting/math recognition, calendar, encryption, Google Drive sync",

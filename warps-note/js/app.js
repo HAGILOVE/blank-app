@@ -312,7 +312,7 @@ async function openNote(n, isNew = false) {
   const markDirty = () => { S.open.dirty = true; saveNow(); updateFooter(); };
   S.open.saveNow = saveNow;
 
-  const titleIn = h('input', { class: 'title-input', value: work.title || '', placeholder: '제목 (비워 두면 자동으로 만들어짐)', 'aria-label': '제목', oninput: () => { work.title = titleIn.value; work.autoTitle = !titleIn.value.trim(); markDirty(); } });
+  const titleIn = h('input', { class: 'title-input', value: work.title || '', placeholder: '제목 (비우면 자동)', 'aria-label': '제목', oninput: () => { work.title = titleIn.value; work.autoTitle = !titleIn.value.trim(); markDirty(); } });
   const colorBtn = h('button', { class: 'icon-btn color-btn', title: '노트 색상', 'aria-label': '노트 색상', style: { background: NOTE_COLORS[work.color ?? 2].hex }, onclick: (e) => popMenu(e.currentTarget, [{ el: h('div', { class: 'pop-pad' }, h('div', { class: 'pop-title' }, '노트 색상'), h('div', { class: 'swatch-grid' }, NOTE_COLORS.map((c, i) => h('button', { class: `swatch ${work.color === i ? 'sel' : ''}`, style: { background: c.hex }, title: c.name, onclick: () => { $('.pop-menu')?.remove(); work.color = i; colorBtn.style.background = c.hex; panel.style.setProperty('--nc', c.hex); markDirty(); } })))) }]) });
   const pinBtn = h('button', { class: `icon-btn ${work.pinned ? 'on' : ''}`, title: '상단 고정', 'aria-label': '상단 고정', onclick: () => { work.pinned = !work.pinned; pinBtn.classList.toggle('on', work.pinned); markDirty(); } }, '📌');
   const remBtn = h('button', { class: `icon-btn ${work.reminder && !work.reminder.done ? 'on' : ''}`, title: '리마인더 / 날짜', 'aria-label': '리마인더', onclick: () => reminderDialog(work, () => { remBtn.classList.toggle('on', !!work.reminder && !work.reminder.done); markDirty(); updateFooter(); }) }, '⏰');
@@ -475,6 +475,7 @@ function buildSketch(body, work, markDirty, { embedded = false } = {}) {
   const host = h('div', { class: 'sketch-wrap' });
   const pad = new SketchPad(host, work.sketch, { onChange: () => { markDirty(); updUndo(); } });
   pad.sensitivity = S.settings.penSensitivity; pad.fingerDraw = S.settings.fingerDraw; pad.size = S.settings.penSize;
+  pad.onKeyboardDismiss = keyboardHint;
   pad.color = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#1f2937';
   if (!embedded) S.open.pad = pad;
   const toolBtns = {};
@@ -494,7 +495,9 @@ function buildSketch(body, work, markDirty, { embedded = false } = {}) {
   const bar = h('div', { class: 'toolbar sketch-toolbar', role: 'toolbar' },
     undoB, redoB, h('span', { class: 'tb-sep' }),
     T('pen', '🖊', '펜 (필압)'), T('fountain', '✒️', '만년필 (필압 강함)'), T('pencil', '✏️', '연필'), T('brush', '🖌', '붓'), T('marker', '🖍', '형광펜'),
-    T('eraser', '⌫', '지우개 (획 단위)'), T('eraserPx', '◌', '부분 지우개'), T('shape', '╱', '도형'), T('hand', '✋', '이동'),
+    T('eraser', h('span', { class: 'tb-lbl' }, '🧽', h('small', {}, '지우개')), '지우개: 닿은 획을 통째로 지움 (S펜 버튼을 누른 채 그어도 지워짐)'),
+    T('eraserPx', h('span', { class: 'tb-lbl' }, '◌', h('small', {}, '부분')), '부분 지우개: 문지른 부분만 지움'),
+    T('shape', '╱', '도형'), T('hand', '✋', '이동'),
     h('span', { class: 'tb-sep' }), colorDots, custom, h('span', { class: 'tb-sep' }), h('label', { class: 'size-wrap', title: '굵기' }, '굵기', sizeIn, sizeLbl),
     h('span', { class: 'tb-sep' }), h('button', { class: 'tb-btn', 'aria-label': '축소', onclick: () => pad.zoomBy(0.8) }, '－'), zoomLbl, h('button', { class: 'tb-btn', 'aria-label': '확대', onclick: () => pad.zoomBy(1.25) }, '＋'),
     h('button', { class: 'tb-btn', title: '화면 맞춤', onclick: () => pad.fit() }, '⤢'), fingerB,
@@ -1132,6 +1135,9 @@ async function aiTitle(n) {
   } catch { /* offline or no credit: keep first-line title */ }
 }
 
+let kbHintShown = 0;
+function keyboardHint() { if (Date.now() - kbHintShown > 8000) { kbHintShown = Date.now(); toast('키보드를 닫았습니다. 이제 손글씨를 쓰세요'); } }
+
 // ---------------- text area under a handwriting note ----------------
 function sketchTextPanel(work, markDirty) {
   const ta = h('textarea', { class: 'input', rows: 4, placeholder: '여기에 글자를 입력하세요. 위 손글씨의 "🔤 텍스트" 변환 결과도 여기에 들어갑니다. (검색 가능)', 'aria-label': '손글씨 노트 텍스트' }, work.recognized || '');
@@ -1150,6 +1156,11 @@ function toggleHandInput() {
   const status = h('span', { class: 'muted small' }, isNative && S.settings.inkEngine !== 'claude' ? '기기 안에서 인식 (오프라인)' : 'Claude로 인식');
   const auto = h('input', { type: 'checkbox', checked: !!S.settings.handAuto, onchange: () => { S.settings.handAuto = auto.checked; saveSettings(); } });
   let timer = null, busyNow = false;
+  const eraseBtn = h('button', { class: 'btn small', title: '지우개 (다시 누르면 펜)', onclick: () => {
+    const pad = o.handPad; if (!pad) return;
+    pad.tool = pad.tool === 'eraser' ? 'pen' : 'eraser';
+    eraseBtn.classList.toggle('primary', pad.tool === 'eraser'); eraseBtn.textContent = pad.tool === 'eraser' ? '✏️ 펜으로' : '🧽 지우개';
+  } }, '🧽 지우개');
   const convert = async () => {
     clearTimeout(timer); const pad = o.handPad; if (!pad || busyNow || !pad.data.strokes.length) return;
     busyNow = true; status.textContent = '인식 중…';
@@ -1160,6 +1171,7 @@ function toggleHandInput() {
   const panel = h('div', { class: 'hand-input' },
     h('div', { class: 'hand-input-bar' }, h('b', {}, '✍ 손글씨 입력'), status, h('div', { class: 'grow' }),
       h('label', { class: 'check small' }, auto, ' 자동 변환'),
+      eraseBtn,
       h('button', { class: 'btn small ghost', onclick: () => { o.handPad?.undo(); } }, '↶'),
       h('button', { class: 'btn small ghost', onclick: () => { if (o.handPad) { o.handPad.data.strokes = []; o.handPad.renderInk(); } } }, '지우기'),
       h('button', { class: 'btn small', onclick: () => { o.editor.insertHTML('&nbsp;'); } }, '띄어쓰기'),
@@ -1173,6 +1185,7 @@ function toggleHandInput() {
     const w = Math.max(320, Math.round(host.clientWidth || 600));
     const pad = new SketchPad(host, { w, h: 200, bg: 'lined', strokes: [] }, { onChange: () => { clearTimeout(timer); if (S.settings.handAuto) timer = setTimeout(convert, 1200); } });
     pad.fingerDraw = true; pad.size = 3; pad.sensitivity = S.settings.penSensitivity;
+    pad.dismissKeyboard = false; // the text cursor in the note must stay where the writing goes
     pad.color = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#1f2937';
     o.handPad = pad;
   });
