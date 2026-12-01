@@ -7,6 +7,8 @@ const path = require('node:path');
   const w = await app.firstWindow();
   const errors = []; w.on('pageerror', (e) => errors.push(e.message));
   await w.waitForSelector('.nav-item', { timeout: 60000 });
+  // first-run guide appears on a fresh install: go through it like a user would
+  await w.waitForSelector('.onboard', { timeout: 10000 }); await w.click('.onboard .btn.ghost'); await w.waitForTimeout(400);
   await w.click('#fab'); await w.click('text=텍스트 노트');
   await w.fill('.title-input', '데스크톱 테스트'); await w.click('.rich-area'); await w.keyboard.type('Windows 앱에서 작성');
   await w.click('button[aria-label="뒤로"]'); await w.waitForSelector('.note-card');
