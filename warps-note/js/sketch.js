@@ -8,6 +8,7 @@ export const TOOLS = {
   pencil: { label: '연필', min: 0.45, k: 0.6, gamma: 1, opacity: 0.8, grain: true },
   brush: { label: '붓', min: 0.08, k: 2.2, gamma: 1.6, opacity: 0.92 },
   marker: { label: '형광펜', min: 2.4, k: 0, gamma: 1, opacity: 0.38, flat: true },
+  eraserPx: { label: '부분 지우개', min: 1, k: 0, gamma: 1, opacity: 1 }, // constant width, erases pixels of earlier strokes
 };
 export const PAGE_H = 1754, PAGE_W = 1240;
 
@@ -62,7 +63,11 @@ export class SketchPad {
   // Position relative to the drawing canvas. offsetX/offsetY come from the browser's own hit-testing, so they stay
   // correct when the soft keyboard shifts the visual viewport (clientX vs getBoundingClientRect can disagree then).
   local(e) {
-    if (e.target === this.live && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)) return [e.offsetX, e.offsetY];
+    if (e.target === this.live && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)) {
+      this.off = [e.offsetX - e.clientX, e.offsetY - e.clientY]; // remembered for coalesced events (they carry no target)
+      return [e.offsetX, e.offsetY];
+    }
+    if (this.off) return [e.clientX + this.off[0], e.clientY + this.off[1]];
     const r = this.live.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top];
   }
 
@@ -73,6 +78,9 @@ export class SketchPad {
     el.addEventListener('pointermove', (e) => this.move(e));
     el.addEventListener('pointerup', (e) => this.up(e));
     el.addEventListener('pointercancel', (e) => this.up(e, true));
+    // capture lost without pointerup (e.g. the OS took over the gesture): never leave a stuck pointer behind,
+    // a stale touch would turn every later single-finger stroke into a pinch
+    el.addEventListener('lostpointercapture', (e) => { if (this.pointers.has(e.pointerId)) this.up(e, true); });
     el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') this.up(e); });
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -101,7 +109,7 @@ export class SketchPad {
     const fingerPans = e.pointerType === 'touch' && (!this.fingerDraw || this.penSeen);
     if (fingerPans || e.button === 1 || this.tool === 'hand') { this.pan = { id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
     if (this.active) return;
-    const eraserEnd = e.button === 5 || (e.buttons & 32);
+    const eraserEnd = e.button === 5 || (e.buttons & 32) || (e.pointerType === 'pen' && (e.button === 2 || (e.buttons & 2)));
     const tool = eraserEnd ? 'eraser' : this.tool;
     const p = this.toPage(e);
     if (tool === 'eraser') { this.active = { kind: 'erase', id: e.pointerId, pointerType: e.pointerType, removed: [] }; this.eraseAt(p); return; }
@@ -119,6 +127,7 @@ export class SketchPad {
       this.clampView(); this.scheduleRender(); return;
     }
     const a = this.active; if (!a || a.id !== e.pointerId) return;
+    this.local(e);
     if (a.kind === 'erase') { this.coalesced(e).forEach((ce) => this.eraseAt(this.toPage(ce))); return; }
     if (a.kind === 'shape') { a.b = this.toPage(e); a.shift = e.shiftKey; this.drawLiveShape(); return; }
     for (const ce of this.coalesced(e)) this.addPoint(ce);
@@ -131,17 +140,17 @@ export class SketchPad {
     const a = this.active; if (!a || a.id !== e.pointerId) return;
     this.active = null;
     if (cancel) { this.clearLive(); return; }
-    if (a.kind === 'erase') { if (a.removed.length) this.commit({ type: 'erase', items: a.removed }); return; }
+    if (a.kind === 'erase') { this.clearLive(); if (a.removed.length) this.commit({ type: 'erase', items: a.removed }); return; }
     if (a.kind === 'shape') {
       this.clearLive();
       if (Math.hypot(a.b[0] - a.a[0], a.b[1] - a.a[1]) < 3) return;
       const s = { tool: 'shape', shape: this.shape, color: this.color, size: this.size, pts: [[...a.a, 0.5], [...this.constrain(a), 0.5]], t: Date.now() };
-      this.data.strokes.push(s); this.drawStroke(this.ink.getContext('2d'), s, this.view); this.commit({ type: 'add', stroke: s }); return;
+      this.data.strokes.push(s); this.safeDraw(this.ink.getContext('2d'), s, this.view); this.commit({ type: 'add', stroke: s }); return;
     }
     this.addPoint(e, a); const s = a.stroke; this.clearLive();
     if (!s.pts.length) return;
     s.pts = s.pts.map(([x, y, p]) => [Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(p * 100) / 100]);
-    this.data.strokes.push(s); this.drawStroke(this.ink.getContext('2d'), s, this.view);
+    this.data.strokes.push(s); this.safeDraw(this.ink.getContext('2d'), s, this.view);
     this.commit({ type: 'add', stroke: s });
   }
   addPoint(e, a = this.active) { const [x, y] = this.toPage(e); const now = e.timeStamp || performance.now();
@@ -212,7 +221,7 @@ export class SketchPad {
   commit(action) { this.undoStack.push(action); this.redoStack = []; if (this.undoStack.length > 300) this.undoStack.shift(); this.onChange(); }
   undo() {
     const a = this.undoStack.pop(); if (!a) return;
-    if (a.type === 'add') this.data.strokes.splice(this.data.strokes.lastIndexOf(a.stroke), 1);
+    if (a.type === 'add') { const i = this.data.strokes.lastIndexOf(a.stroke); if (i >= 0) this.data.strokes.splice(i, 1); }
     if (a.type === 'erase') [...a.items].reverse().forEach(({ stroke, index }) => this.data.strokes.splice(index, 0, stroke));
     if (a.type === 'clear') this.data.strokes = a.strokes;
     this.redoStack.push(a); this.renderInk(); this.onChange();
@@ -224,7 +233,9 @@ export class SketchPad {
     if (a.type === 'clear') this.data.strokes = [];
     this.undoStack.push(a); this.renderInk(); this.onChange();
   }
-  clear() { if (!this.data.strokes.length) return; this.commit({ type: 'clear', strokes: this.data.strokes }); this.data.strokes = []; this.renderInk(); }
+  clear() { if (!this.data.strokes.length) return; const old = this.data.strokes; this.data.strokes = []; this.renderInk(); this.commit({ type: 'clear', strokes: old }); }
+  // Drop the first n strokes (or everything) without history: used by the handwriting input strip after conversion
+  discard(n = Infinity) { this.data.strokes.splice(0, n); this.undoStack = []; this.redoStack = []; this.renderInk(); }
   addPage() { this.data.h += PAGE_H; this.renderAll(); this.onChange(); }
   setBg(bg) { this.data.bg = bg; this.renderBg(); this.onChange(); }
 
@@ -253,25 +264,29 @@ export class SketchPad {
   }
   renderInk() {
     const ctx = this.ink.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.ink.width, this.ink.height);
-    for (const st of this.data.strokes) this.drawStroke(ctx, st, this.view);
+    for (const st of this.data.strokes) this.safeDraw(ctx, st, this.view);
+  }
+  safeDraw(ctx, st, view, live = false, opts) {
+    try { this.drawStroke(ctx, st, view, live, opts); } catch (err) { if (!this.warned) { this.warned = true; console.warn('stroke skipped', err); } }
   }
   clearLive() { const c = this.live.getContext('2d'); c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, this.live.width, this.live.height); }
-  drawLive() { this.clearLive(); const a = this.active; if (a?.stroke) this.drawStroke(this.live.getContext('2d'), a.stroke, this.view, true); }
+  drawLive() { this.clearLive(); const a = this.active; if (a?.stroke) this.safeDraw(this.live.getContext('2d'), a.stroke, this.view, true); }
   drawLiveShape() {
     this.clearLive(); const a = this.active;
-    this.drawStroke(this.live.getContext('2d'), { tool: 'shape', shape: this.shape, color: this.color, size: this.size, pts: [[...a.a, 0.5], [...this.constrain(a), 0.5]] }, this.view);
+    this.safeDraw(this.live.getContext('2d'), { tool: 'shape', shape: this.shape, color: this.color, size: this.size, pts: [[...a.a, 0.5], [...this.constrain(a), 0.5]] }, this.view);
   }
   widthAt(st, p) {
-    const T = TOOLS[st.tool] || TOOLS.pen;
-    return T.flat ? st.size * T.min : st.size * (T.min + T.k * Math.pow(p, T.gamma));
+    const T = TOOLS[st.tool] || TOOLS.pen; const size = Number.isFinite(st.size) && st.size > 0 ? st.size : 4;
+    return T.flat ? size * T.min : size * (T.min + T.k * Math.pow(Number.isFinite(p) ? p : 0.5, T.gamma));
   }
   // Draw one stroke into ctx. Each stroke is painted opaque on a bbox-sized scratch canvas, then composited
   // with the tool's opacity -> no dark blotches where segments overlap (important for highlighter/pencil).
-  drawStroke(ctx, st, view, live = false) {
-    const dpr = this.dpr, S = view.s * dpr;
+  drawStroke(ctx, st, view, live = false, { dpr = this.dpr, forceColor = null } = {}) {
+    const S = view.s * dpr;
     const pts = st.pts; if (!pts?.length) return;
-    const T = TOOLS[st.tool] || { opacity: 1 };
-    const maxW = st.tool === 'shape' ? st.size : (T.flat ? st.size * T.min : st.size * (T.min + T.k)) * (st.tool === 'eraserPx' ? 1 : 1);
+    const T = TOOLS[st.tool] || TOOLS.pen;
+    const size = Number.isFinite(st.size) && st.size > 0 ? st.size : 4;
+    const maxW = st.tool === 'shape' ? size : (T.flat ? size * T.min : size * (T.min + T.k));
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const [x, y] of pts) { if (x < minX) minX = x; if (y < minY) minY = y; if (x > maxX) maxX = x; if (y > maxY) maxY = y; }
     const padPg = maxW + 12;
@@ -279,13 +294,13 @@ export class SketchPad {
     let bw = Math.ceil((maxX - minX + padPg * 2) * S), bh = Math.ceil((maxY - minY + padPg * 2) * S);
     // clip to the visible canvas
     const cx0 = Math.max(0, bx), cy0 = Math.max(0, by), cx1 = Math.min(ctx.canvas.width, bx + bw), cy1 = Math.min(ctx.canvas.height, by + bh);
-    if (cx1 <= cx0 || cy1 <= cy0) return;
+    if (!(cx1 > cx0) || !(cy1 > cy0)) return; // off-screen, or NaN from damaged data
     const sc = this.scratch || (this.scratch = document.createElement('canvas'));
     sc.width = cx1 - cx0; sc.height = cy1 - cy0;
     const g = sc.getContext('2d');
     g.setTransform(S, 0, 0, S, view.x * dpr - cx0, view.y * dpr - cy0);
     g.lineCap = 'round'; g.lineJoin = 'round';
-    g.strokeStyle = g.fillStyle = st.tool === 'eraserPx' ? '#000' : (this.forceColor || st.color);
+    g.strokeStyle = g.fillStyle = st.tool === 'eraserPx' ? '#000' : (forceColor || st.color || '#000');
     if (st.tool === 'shape') this.pathShape(g, st);
     else if (T.flat) {
       g.lineCap = 'butt'; g.lineWidth = this.widthAt(st, 0.5); g.beginPath(); this.smoothPath(g, pts); g.stroke();
@@ -314,7 +329,7 @@ export class SketchPad {
     const l = pts[pts.length - 1]; g.lineTo(l[0], l[1]);
   }
   pathShape(g, st) {
-    const [[x0, y0], [x1, y1]] = st.pts; g.lineWidth = st.size; g.beginPath();
+    const [[x0, y0], [x1, y1]] = st.pts; g.lineWidth = Number.isFinite(st.size) && st.size > 0 ? st.size : 4; g.beginPath();
     if (st.shape === 'rect') g.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
     else if (st.shape === 'ellipse') g.ellipse((x0 + x1) / 2, (y0 + y1) / 2, Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
     else {
@@ -338,14 +353,14 @@ export class SketchPad {
       for (const s of this.data.strokes) for (const [x, y] of s.pts) a = [Math.min(a[0], x), Math.min(a[1], y), Math.max(a[2], x), Math.max(a[3], y)];
       ox = Math.max(0, a[0] - 30); oy = Math.max(0, a[1] - 30); w = Math.min(this.data.w, a[2] + 30) - ox; h = Math.min(this.data.h, a[3] + 30) - oy;
     }
-    const c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
-    const saved = { dpr: this.dpr }; this.dpr = 1; this.forceColor = forceColor;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) { ox = 0; oy = 0; w = this.data.w; h = this.data.h; } // strokes outside the page
+    const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
     const ctx = c.getContext('2d');
     if (withBg) { ctx.fillStyle = typeof withBg === 'string' ? withBg : '#fff'; ctx.fillRect(0, 0, c.width, c.height); }
     const view = { s: scale, x: -ox * scale, y: -oy * scale };
     const ink = document.createElement('canvas'); ink.width = c.width; ink.height = c.height; const ic = ink.getContext('2d');
-    for (const s of this.data.strokes) this.drawStroke(ic, s, view);
-    ctx.drawImage(ink, 0, 0); this.dpr = saved.dpr; this.forceColor = null;
+    for (const s of this.data.strokes) this.safeDraw(ic, s, view, false, { dpr: 1, forceColor });
+    ctx.drawImage(ink, 0, 0);
     return new Promise((res) => c.toBlob(res, 'image/png'));
   }
 

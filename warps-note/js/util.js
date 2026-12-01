@@ -43,8 +43,10 @@ export function fmtRelative(ts) {
 export const weekdayKo = (d) => WD[d.getDay()];
 
 export function debounce(fn, ms) {
-  let t; const f = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-  f.flush = (...a) => { clearTimeout(t); fn(...a); };
+  let t = null; const f = (...a) => { clearTimeout(t); t = setTimeout(() => { t = null; fn(...a); }, ms); };
+  f.flush = (...a) => { clearTimeout(t); t = null; return fn(...a); };
+  f.cancel = () => { clearTimeout(t); t = null; };
+  f.pending = () => t != null;
   return f;
 }
 
@@ -83,8 +85,8 @@ export function sanitizeHTML(html) {
           });
           if (kept.length) child.setAttribute('style', kept.join('; ')); else child.removeAttribute('style');
         }
-        if (n === 'type' && child.tagName === 'INPUT' && a.value !== 'checkbox') child.remove();
       }
+      if (child.tagName === 'INPUT' && child.getAttribute('type') !== 'checkbox') { child.remove(); continue; }
       if (child.tagName === 'A') { child.setAttribute('target', '_blank'); child.setAttribute('rel', 'noopener noreferrer'); }
       walk(child);
     }

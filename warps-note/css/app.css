@@ -288,3 +288,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .search { min-width: 0; } .search input { width: 100%; min-width: 0; }
 @media (max-width: 420px) { #appbar .icon-btn { min-width: 34px; padding: 0 4px; } .brand { max-width: 28vw; } }
 .row.center { flex-wrap: wrap; } .empty .row .btn { white-space: normal; }
+
+/* v1.3: every drawing tool visible on any window width; save errors visible */
+.sketch-toolbar { flex-wrap: wrap; overflow-x: visible; row-gap: 4px; }
+.editor-body.type-sketch { overflow-y: auto; }
+.save-state.err { color: var(--danger); font-weight: 600; }

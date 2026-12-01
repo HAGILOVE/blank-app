@@ -14,7 +14,11 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
   area.innerHTML = sanitizeHTML(html || '');
   let savedRange = null;
   const saveSel = () => { const s = getSelection(); if (s.rangeCount && area.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); };
-  const restoreSel = () => { area.focus({ preventScroll: true }); if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); } };
+  const restoreSel = () => {
+    area.focus({ preventScroll: true }); const s = getSelection();
+    if (savedRange && area.contains(savedRange.startContainer)) { s.removeAllRanges(); s.addRange(savedRange); }
+    else { const r = document.createRange(); r.selectNodeContents(area); r.collapse(false); s.removeAllRanges(); s.addRange(r); }
+  };
   document.addEventListener('selectionchange', saveSel);
   const changed = () => { updateState(); onChange?.(); };
   const exec = (cmd, val = null) => { restoreSel(); document.execCommand('styleWithCSS', false, cmd !== 'fontSize' && cmd !== 'fontName'); document.execCommand(cmd, false, val); saveSel(); changed(); };
@@ -149,16 +153,20 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     popMenu(t, ocrFirst ? [ocr, ...items] : [items[0], ocr, ...items.slice(1)]);
   }
   // Long-press (touch / pen / mouse hold) or right-click on an image -> menu with "텍스트 가져오기" first
-  let pressTimer = null, pressXY = null;
+  let pressTimer = null, pressXY = null, skipClickUntil = 0;
   area.addEventListener('pointerdown', (e) => {
     if (!e.target.matches('img.note-img')) return;
     pressXY = [e.clientX, e.clientY]; const t = e.target;
-    pressTimer = setTimeout(() => { pressTimer = null; t.dataset.longpress = '1'; navigator.vibrate?.(30); imageMenu(t, true); }, 550);
+    pressTimer = setTimeout(() => { pressTimer = null; skipClickUntil = Date.now() + 800; navigator.vibrate?.(30); imageMenu(t, true); }, 550);
   });
   const cancelPress = (e) => { if (pressTimer && (!pressXY || e.type !== 'pointermove' || Math.hypot(e.clientX - pressXY[0], e.clientY - pressXY[1]) > 10)) { clearTimeout(pressTimer); pressTimer = null; } };
   ['pointerup', 'pointercancel', 'pointermove', 'pointerleave'].forEach((ev) => area.addEventListener(ev, cancelPress));
-  area.addEventListener('contextmenu', (e) => { if (e.target.matches('img.note-img')) { e.preventDefault(); clearTimeout(pressTimer); if (!e.target.dataset.longpress) imageMenu(e.target, true); } });
-  area.addEventListener('click', (e) => { if (e.target.dataset?.longpress) { delete e.target.dataset.longpress; e.stopImmediatePropagation(); document.querySelector('.pop-menu') && 0; } }, true);
+  area.addEventListener('contextmenu', (e) => {
+    if (!e.target.matches('img.note-img')) return;
+    e.preventDefault(); clearTimeout(pressTimer); pressTimer = null;
+    if (Date.now() > skipClickUntil) { skipClickUntil = Date.now() + 800; imageMenu(e.target, true); }
+  });
+  area.addEventListener('click', (e) => { if (e.target.matches?.('img.note-img') && Date.now() < skipClickUntil) e.stopImmediatePropagation(); }, true);
   area.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); insertHTML(`${fmtDate(Date.now())}&nbsp;`); }
     if (e.key === 'Tab') { e.preventDefault(); exec(e.shiftKey ? 'outdent' : 'indent'); }
@@ -196,7 +204,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
       clone.querySelectorAll('.math-tex').forEach((el) => { el.textContent = `$${el.dataset.tex}$`; el.removeAttribute('data-rendered'); });
       return sanitizeHTML(clone.innerHTML);
     },
-    insertMath, insertHTML, saveSel, restoreSel,
+    insertMath, insertHTML, saveSel, restoreSel, focus: () => restoreSel(),
     destroy: () => { document.removeEventListener('selectionchange', saveSel); document.removeEventListener('selectionchange', updateState); recog?.stop(); },
   };
 }

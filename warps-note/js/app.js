@@ -91,8 +91,8 @@ async function decryptContent(cipher) {
   if (!key) key = await keyForSalt(cipher.salt, sessionPassword); // note locked under an older/other-device salt
   return decryptJSON(key, cipher);
 }
-const contentOf = (n) => ({ html: n.html, items: n.items, sketch: n.sketch, sketches: n.sketches });
-function stripContent(n) { delete n.html; delete n.items; delete n.sketch; delete n.sketches; delete n.history; }
+const contentOf = (n) => ({ html: n.html, items: n.items, sketch: n.sketch, sketches: n.sketches, recognized: n.recognized });
+function stripContent(n) { delete n.html; delete n.items; delete n.sketch; delete n.sketches; delete n.history; delete n.recognized; delete n.thumb; delete n.aiTitleSig; }
 
 // ---------------- derived ----------------
 function notePlainText(n) {
@@ -303,14 +303,15 @@ async function openNote(n, isNew = false) {
     if (!(await unlockSession())) return;
     try { plain = await decryptContent(n.cipher); } catch { toast('복호화 실패: 비밀번호가 다른 노트입니다'); lockSession(); sessionPassword = null; return; }
   }
-  closeEditor(false);
+  await closeEditor(false);
   const work = { ...n, ...(plain || {}) }; // working copy (plaintext)
   const panel = h('section', { class: 'editor-panel', style: { '--nc': NOTE_COLORS[n.color ?? 2].hex }, role: 'dialog', 'aria-label': '노트 편집' });
   S.open = { note: n, work, panel, dirty: false };
   S.open.titleIn = null;
-  const saveNow = debounce(() => persistOpen(), 600);
-  const markDirty = () => { S.open.dirty = true; saveNow(); updateFooter(); };
-  S.open.saveNow = saveNow;
+  const me = S.open;
+  const saveNow = debounce(() => persistOpen(me), 600);
+  const markDirty = () => { me.dirty = true; saveNow(); updateFooter(); };
+  me.saveNow = saveNow; me.markDirty = markDirty;
 
   const titleIn = h('input', { class: 'title-input', value: work.title || '', placeholder: '제목 (비우면 자동)', 'aria-label': '제목', oninput: () => { work.title = titleIn.value; work.autoTitle = !titleIn.value.trim(); markDirty(); } });
   const colorBtn = h('button', { class: 'icon-btn color-btn', title: '노트 색상', 'aria-label': '노트 색상', style: { background: NOTE_COLORS[work.color ?? 2].hex }, onclick: (e) => popMenu(e.currentTarget, [{ el: h('div', { class: 'pop-pad' }, h('div', { class: 'pop-title' }, '노트 색상'), h('div', { class: 'swatch-grid' }, NOTE_COLORS.map((c, i) => h('button', { class: `swatch ${work.color === i ? 'sel' : ''}`, style: { background: c.hex }, title: c.name, onclick: () => { $('.pop-menu')?.remove(); work.color = i; colorBtn.style.background = c.hex; panel.style.setProperty('--nc', c.hex); markDirty(); } })))) }]) });
@@ -334,7 +335,7 @@ async function openNote(n, isNew = false) {
       work.type !== 'sketch' ? h('span', {}, `${text.replace(/\s/g, '').length}자`) : h('span', {}, `${work.sketch?.strokes?.length || 0}획`),
       work.date ? h('span', { class: 'chip' }, '📅 ', work.date) : null,
       work.reminder ? h('span', { class: 'chip' }, '⏰ ', fmtDate(work.reminder.at, !work.reminder.allDay), work.reminder.repeat !== 'none' ? ' 🔁' : '') : null,
-      h('span', { class: 'save-state' }, S.open?.dirty ? '저장 중…' : '저장됨 ✓')].filter(Boolean));
+      h('span', { class: `save-state ${me.saveError ? 'err' : ''}` }, me.saveError ? '⚠ 저장 실패 (다시 시도 중)' : me.dirty ? '저장 중…' : '저장됨 ✓')].filter(Boolean));
   }
   S.open.updateFooter = updateFooter;
 
@@ -356,33 +357,55 @@ async function openNote(n, isNew = false) {
   document.body.append(panel); document.body.classList.add('editing');
   requestAnimationFrame(() => panel.classList.add('open'));
   updateFooter();
-  if (isNew && work.type !== 'sketch') (work.type === 'text' && !work.title ? titleIn : titleIn).focus();
+  // new notes: start typing in the body right away (the title is created automatically)
+  if (isNew && work.type === 'text') me.editor.focus();
+  if (isNew && work.type === 'checklist') body.querySelector('input.input')?.focus();
   history.pushState({ editor: n.id }, '');
 }
 
-async function persistOpen() {
-  const o = S.open; if (!o) return;
+// Saves the open note. Calls are queued one after another (typing, closing and syncing can all ask for a save
+// at the same time) and a failure never escapes: the editor must always stay usable and closable.
+function persistOpen(o = S.open) {
+  if (!o) return Promise.resolve(false);
+  o.saving = (o.saving || Promise.resolve()).then(() => persistNow(o)).then(() => { o.saveError = false; return true; }, (err) => {
+    console.error('save failed', err); o.saveError = true; o.dirty = true; o.updateFooter?.();
+    setTimeout(() => { if (S.open === o && !o.closing && o.saveError) o.saveNow(); }, 5000); // retry while the note stays open
+    if (!o.saveToast || Date.now() - o.saveToast > 10000) { o.saveToast = Date.now(); toast('저장하지 못했습니다: ' + (err?.message || err), 4500); }
+    return false;
+  });
+  return o.saving;
+}
+async function persistNow(o) {
   const { note, work } = o;
+  o.saveNow.cancel?.(); o.dirty = false; // changes made while this save runs set it again
   if (o.editor) work.html = o.editor.getHTML();
-  if (o.pad) { work.sketch = { ...o.pad.data }; work.thumb = await makeThumb(o.pad); }
-  if (!String(work.title || '').trim() || work.autoTitle) {
-    const t = deriveTitle(work);
-    if (t !== (work.title || '')) { work.title = t; work.autoTitle = true; if (o.titleIn && document.activeElement !== o.titleIn) o.titleIn.value = t; }
+  if (o.pad) {
+    work.sketch = { ...o.pad.data };
+    try { work.thumb = await makeThumb(o.pad); } catch (err) { console.warn('thumbnail skipped', err); } // preview only: never block saving
   }
+  const autoTitled = !String(work.title || '').trim() || work.autoTitle;
+  if (work.locked) { if (autoTitled) { work.title = ''; work.autoTitle = true; } } // never derive a title from encrypted content
+  else if (autoTitled && !(work.aiTitleSig && work.title)) { // an AI-made title stays while editing; it is refreshed on close
+    const t = deriveTitle(work);
+    if (t !== (work.title || '')) { work.title = t; work.autoTitle = true; }
+  }
+  if (o.titleIn && document.activeElement !== o.titleIn && o.titleIn.value !== (work.title || '')) o.titleIn.value = work.title || '';
   // version history (text/checklist only, unlocked only), max 20, at most one snapshot / 5 min
   if (!work.locked && work.type !== 'sketch') {
     const snap = work.type === 'text' ? work.html : JSON.stringify(work.items);
     const hist = note.history || []; const last = hist[hist.length - 1];
-    if (!last || (Date.now() - last.t > 5 * 60e3 && last.c !== snap)) { hist.push({ t: Date.now(), title: work.title, c: snap }); while (hist.length > 20) hist.shift(); }
+    // snapshots of notes with photos are large: skip those over 1 MB and keep the whole history under 3 MB
+    if (snap.length <= 1_000_000 && (!last || (Date.now() - last.t > 5 * 60e3 && last.c !== snap))) hist.push({ t: Date.now(), title: work.title, c: snap });
+    while (hist.length > 20 || (hist.length > 1 && hist.reduce((a, v) => a + v.c.length, 0) > 3_000_000)) hist.shift();
     work.history = hist;
   }
   const out = { ...work };
   if (out.locked) {
-    if (!sessionValid() && !S.keys.get(S.master?.salt)) { toast('세션이 잠겨 저장하지 못했습니다'); return; }
-    out.cipher = await encryptContent(contentOf(work)); stripContent(out); delete out.thumb;
+    if (!S.master || !S.keys.get(S.master.salt)) throw new Error('잠금 세션이 끝났습니다. 다시 잠금 해제 후 저장하세요');
+    out.cipher = await encryptContent(contentOf(work)); stripContent(out);
   } else delete out.cipher;
   Object.keys(note).forEach((k) => delete note[k]); Object.assign(note, out);
-  await saveNote(note); work.updatedAt = note.updatedAt; o.dirty = false; o.updateFooter?.();
+  await saveNote(note); work.updatedAt = note.updatedAt; o.updateFooter?.();
 }
 async function makeThumb(pad) {
   if (!pad.data.strokes.length) return null;
@@ -391,23 +414,39 @@ async function makeThumb(pad) {
 }
 async function closeEditor(rerender = true) {
   const o = S.open; if (!o) return;
-  o.saveNow.flush?.(); await persistOpen();
-  o.editor?.destroy(); o.pad?.destroy();
-  // auto-delete empty new notes
-  const n = o.note; const empty = !n.title && !n.locked && ((n.type === 'text' && !htmlToText(n.html || '').trim() && !/<img/.test(n.html || '')) || (n.type === 'checklist' && !(n.items || []).length) || (n.type === 'sketch' && !(n.sketch?.strokes || []).length));
-  if (empty) await destroyNote(n);
-  else if (n.autoTitle && !n.locked) aiTitle(n);
-  o.handPad?.destroy();
-  o.panel.classList.remove('open'); setTimeout(() => o.panel.remove(), 180);
-  document.body.classList.remove('editing'); S.open = null;
-  if (rerender) render();
+  if (o.closing) return o.closing;
+  o.closing = (async () => {
+    try {
+      o.saveNow.cancel?.();
+      if (o.dirty || o.saveError) await persistOpen(o); else await o.saving; // a save that is still running finishes first
+      const n = o.note;
+      if (isEmptyNote(n)) await destroyNote(n);
+      else if (n.autoTitle && !n.locked) aiTitle(n);
+    } catch (err) { console.error('close failed', err); }
+    // whatever happened above, the editor closes
+    try { o.editor?.destroy(); o.pad?.destroy(); o.handPad?.destroy(); } catch { /* ignore */ }
+    o.panel.classList.remove('open'); setTimeout(() => o.panel.remove(), 180);
+    if (S.open === o) { S.open = null; document.body.classList.remove('editing'); }
+    if (history.state?.editor) { skipPop = true; setTimeout(() => { skipPop = false; }, 600); history.back(); } // keep the browser/Android back stack in step
+    if (rerender) render();
+  })();
+  return o.closing;
+}
+let skipPop = false;
+// A note the user opened and left without content is removed instead of littering the list
+function isEmptyNote(n) {
+  if (n.locked || (n.title && !n.autoTitle)) return false;
+  if (n.type === 'checklist') return !(n.items || []).some((i) => i.text.trim());
+  if (n.type === 'sketch') return !(n.sketch?.strokes || []).length && !(n.recognized || '').trim();
+  const text = htmlToText(n.html || '').trim(); const sig = S.profile.signature ? `— ${S.profile.signature}` : null;
+  return (!text || text === sig) && !/<(img|table|hr)\b|math-tex|type="checkbox"/.test(n.html || '');
 }
 function editorMore(anchor) {
   const o = S.open; const { work, note } = o;
   popMenu(anchor, [
-    { label: '캘린더 날짜 지정', icon: '📅', onClick: () => reminderDialog(work, () => { o.saveNow(); o.updateFooter(); }, 'date') },
+    { label: '캘린더 날짜 지정', icon: '📅', onClick: () => reminderDialog(work, () => { o.markDirty(); }, 'date') },
     { label: '폴더 이동', icon: '📁', onClick: async () => { await moveToFolder(note); work.folderId = note.folderId; } },
-    { label: '태그 편집', icon: '#', onClick: async () => { const i = h('input', { class: 'input', value: (work.tags || []).join(', '), placeholder: '쉼표로 구분' }); const v = await modal({ title: '태그', body: i, buttons: [{ label: '취소' }, { label: '저장', primary: true, value: () => i.value }] }); if (v != null) { work.tags = v.split(',').map((s) => s.trim()).filter(Boolean); o.saveNow(); } } },
+    { label: '태그 편집', icon: '#', onClick: async () => { const i = h('input', { class: 'input', value: (work.tags || []).join(', '), placeholder: '쉼표로 구분' }); const v = await modal({ title: '태그', body: i, buttons: [{ label: '취소' }, { label: '저장', primary: true, value: () => i.value }] }); if (v != null) { work.tags = v.split(',').map((s) => s.trim()).filter(Boolean); o.markDirty(); } } },
     work.type !== 'sketch' && !work.locked ? { label: '버전 기록', icon: '🕘', onClick: () => showHistory() } : null,
     { sep: true },
     { label: '공유', icon: '📤', onClick: () => shareNote(work) },
@@ -418,9 +457,12 @@ function editorMore(anchor) {
     work.reminder || work.date ? { label: 'Google 캘린더에 추가', icon: '🗓', onClick: () => addToGoogleCalendar(work) } : null,
     work.reminder || work.date ? { label: '.ics 일정 파일 저장', icon: '📆', onClick: () => download(`${safeName(work.title)}.ics`, toICS(work), 'text/calendar') } : null,
     { sep: true },
-    { label: work.archived ? '보관 해제' : '보관', icon: '🗄', onClick: async () => { work.archived = !work.archived; await persistOpen(); closeEditor(); } },
-    { label: '복제', icon: '⧉', onClick: async () => { await persistOpen(); duplicateNote(note); } },
-    { label: '휴지통으로', icon: '🗑', danger: true, onClick: async () => { work.trashedAt = Date.now(); await persistOpen(); closeEditor(); toast('휴지통으로 이동했습니다'); } },
+    { label: work.archived ? '보관 해제' : '보관', icon: '🗄', onClick: async () => { work.archived = !work.archived; o.dirty = true; await closeEditor(); toast(work.archived ? '보관함으로 이동' : '보관 해제'); } },
+    { label: '복제', icon: '⧉', onClick: async () => { if (await persistOpen(o)) duplicateNote(note); } },
+    { label: '휴지통으로', icon: '🗑', danger: true, onClick: async () => {
+      work.trashedAt = Date.now(); o.dirty = true; await closeEditor();
+      toast('휴지통으로 이동했습니다', 5000, { label: '실행 취소', onClick: async () => { note.trashedAt = null; await saveNote(note); render(); toast('복원했습니다'); } });
+    } },
   ]);
 }
 function showHistory() {
@@ -430,10 +472,11 @@ function showHistory() {
     h('button', { class: 'btn small', onclick: async () => {
       if (!(await confirmDialog(`${fmtDate(v.t)} 버전으로 되돌릴까요? (현재 내용은 기록에 남습니다)`))) return;
       if (o.work.type === 'text') { o.editor.area.innerHTML = sanitizeHTML(v.c); } else { o.work.items = JSON.parse(v.c); }
-      await persistOpen(); const n = o.note; await closeEditor(false); openNote(n); $('.modal-wrap')?.remove();
+      o.dirty = true; const n = o.note; closeHist?.(); await closeEditor(false); openNote(n);
     } }, '복원'))) : h('p', { class: 'muted' }, '아직 저장된 이전 버전이 없습니다. (5분 간격으로 최대 20개 보관)'));
-  modal({ title: '버전 기록', body });
+  modal({ title: '버전 기록', body, onOpen: ({ close }) => { closeHist = close; } });
 }
+let closeHist = null;
 
 // ---------------- checklist ----------------
 function buildChecklist(body, work, markDirty) {
@@ -536,10 +579,11 @@ async function openSketchModal(work, id, onDone) {
     const ed = S.open?.editor;
     if (res === 'math') { const tex = await mathDialog(r.latex); if (tex) ed?.insertMath(tex); }
     else { const t = await resultDialog(r, 'text'); if (t?.text) ed?.insertHTML(textToHTML(t.text)); }
-    S.open?.saveNow(); return;
+    S.open?.markDirty(); return;
   }
-  const blob = await pad.toBlob(1, false, true); const src = await readFileAs(blob);
-  work.sketches[sid] = pad.data; pad.destroy(); onDone(src, sid); S.open?.saveNow();
+  let src;
+  try { src = await readFileAs(await pad.toBlob(1, false, true)); } catch (err) { toast('그림을 만들지 못했습니다: ' + (err?.message || err)); pad.destroy(); return; }
+  work.sketches[sid] = pad.data; pad.destroy(); onDone(src, sid); S.open?.markDirty();
 }
 
 async function pickImage(insert, file) {
@@ -589,11 +633,11 @@ async function checkReminders() {
   const now = Date.now();
   for (const n of S.notes) {
     const r = n.reminder; if (!r || r.done || n.trashedAt || r.at > now) continue;
-    const title = n.title || '노트 알림';
+    const title = displayTitle(n);
     const bodyText = n.locked ? '🔒 잠긴 노트' : notePlainText(n).slice(0, 120);
     try {
       if (!isNative && 'Notification' in window && Notification.permission === 'granted') {
-        const reg = await navigator.serviceWorker?.getRegistration();
+        const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
         if (reg) reg.showNotification(`⏰ ${title}`, { body: bodyText, tag: n.id, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: { id: n.id } });
         else new Notification(`⏰ ${title}`, { body: bodyText });
       }
@@ -618,7 +662,7 @@ function addToGoogleCalendar(work) {
   openExternal(`https://calendar.google.com/calendar/render?${p}`);
 }
 function toICS(work) {
-  const { s, e, allDay } = gcalDates(work); const esc = (t) => String(t).replace(/[\;,]/g, (m) => '\\' + m).replace(/\n/g, '\\n');
+  const { s, e, allDay } = gcalDates(work); const esc = (t) => String(t).replace(/[\\;,]/g, (m) => '\\' + m).replace(/\n/g, '\\n');
   const rr = { daily: 'DAILY', weekly: 'WEEKLY', monthly: 'MONTHLY', yearly: 'YEARLY' }[work.reminder?.repeat];
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//WARPS Note//KO', 'BEGIN:VEVENT', `UID:${work.id}@warps-note`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')}`,
     allDay ? `DTSTART;VALUE=DATE:${s}` : `DTSTART:${s}`, allDay ? `DTEND;VALUE=DATE:${e}` : `DTEND:${e}`, `SUMMARY:${esc(work.title || 'WARPS Note')}`,
@@ -689,7 +733,7 @@ function viewCalendar() {
     dayNotes.length ? h('div', { class: 'note-list' }, dayNotes.map(noteCard)) : h('p', { class: 'muted' }, '이 날의 노트가 없습니다.'));
   // upcoming reminders
   const upcoming = live.filter((n) => n.reminder && !n.reminder.done && n.reminder.at >= Date.now()).sort((a, b) => a.reminder.at - b.reminder.at).slice(0, 6);
-  return h('div', { class: 'cal-layout' }, cal, h('div', {}, side, upcoming.length ? h('div', { class: 'upcoming' }, h('h3', {}, '다가오는 알림'), upcoming.map((n) => h('button', { class: 'up-item', onclick: () => openNote(n) }, h('span', { class: 'cdot', style: { background: NOTE_COLORS[n.color].hex } }), h('span', { class: 'grow' }, n.title || '제목 없음'), h('span', { class: 'muted small' }, fmtDate(n.reminder.at, !n.reminder.allDay))))) : null));
+  return h('div', { class: 'cal-layout' }, cal, h('div', {}, side, upcoming.length ? h('div', { class: 'upcoming' }, h('h3', {}, '다가오는 알림'), upcoming.map((n) => h('button', { class: 'up-item', onclick: () => openNote(n) }, h('span', { class: 'cdot', style: { background: NOTE_COLORS[n.color].hex } }), h('span', { class: 'grow' }, displayTitle(n)), h('span', { class: 'muted small' }, fmtDate(n.reminder.at, !n.reminder.allDay))))) : null));
 }
 
 // ---------------- profile ----------------
@@ -770,7 +814,7 @@ function viewSettings() {
     h('section', { class: 'card' }, h('h3', {}, '🗑 데이터'),
       Row('휴지통 자동 비우기', sel('trashDays', [[7, '7일 후'], [30, '30일 후'], [90, '90일 후'], [0, '사용 안 함']], false)),
       Row('모든 데이터 삭제', h('button', { class: 'btn small danger', onclick: async () => { if (await confirmDialog('이 기기의 모든 노트와 설정을 삭제합니다. 계속할까요?', { danger: true, okLabel: '모두 삭제' })) { await db.clearAll(); location.reload(); } } }, '삭제'), '먼저 백업을 내보내는 것을 권장합니다')),
-    h('section', { class: 'card' }, h('h3', {}, 'ℹ️ 정보'), h('p', { class: 'muted small' }, 'WARPS Note v1.2 · 오프라인 지원 · 홈 화면에 추가하면 앱처럼 실행됩니다.'),
+    h('section', { class: 'card' }, h('h3', {}, 'ℹ️ 정보'), h('p', { class: 'muted small' }, 'WARPS Note v1.3 · 오프라인 지원 · 홈 화면에 추가하면 앱처럼 실행됩니다.'),
       h('p', { class: 'muted small' }, '단축키: Ctrl+K 검색 · Ctrl+Alt+N 새 노트 · Ctrl+D 날짜 삽입 · Esc 닫기 · 손글씨에서 P/F/N/B/H/E/S 도구 전환')));
 }
 async function changeMaster() {
@@ -900,7 +944,7 @@ let syncing = false;
 async function syncNow() {
   if (syncing || !gdrive.isSignedIn()) return; syncing = true; S.sync.state = 'busy'; renderSyncBadge();
   try {
-    if (S.open) await persistOpen();
+    if (S.open?.dirty) await persistOpen();
     const file = await gdrive.findFile();
     if (file) { const remote = await gdrive.download(file.id); await applyMerged(mergeData(snapshot(), remote)); }
     await gdrive.upload(snapshot(), file?.id);
@@ -945,20 +989,27 @@ function bindGlobal() {
     if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newNote('text'); }
     if (e.key === 'Escape' && S.open && !$('.modal-wrap') && !$('.image-viewer') && !$('.pop-menu')) closeEditor();
   });
-  window.addEventListener('popstate', () => { if (S.open) closeEditor(); });
+  window.addEventListener('popstate', () => { if (skipPop) { skipPop = false; return; } if (S.open) closeEditor(); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { S.open?.saveNow.flush?.(); S.hiddenAt = Date.now(); }
+    if (document.hidden) { if (S.open?.dirty) persistOpen(); S.hiddenAt = Date.now(); }
     else if (S.hiddenAt && S.settings.autoLockMin && Date.now() - S.hiddenAt > S.settings.autoLockMin * 60e3) {
-      lockSession(); sessionPassword = null;
-      if (S.open?.work.locked) { closeEditor(); toast('자동 잠금되었습니다'); }
-      if (S.settings.appLock) appLockGate();
+      (async () => {
+        if (S.open?.work.locked) { await closeEditor(); toast('자동 잠금되었습니다'); } // save with the key first, then forget it
+        lockSession(); sessionPassword = null;
+        if (S.settings.appLock) appLockGate();
+      })();
     }
   });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { applyTheme(S.settings); setStatusBar(themeBar()); });
   new MutationObserver(() => setStatusBar(themeBar())).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
-  window.addEventListener('beforeunload', () => { S.open?.saveNow.flush?.(); });
+  window.addEventListener('beforeunload', () => { if (S.open?.dirty) persistOpen(); });
+  // nothing fails silently: unexpected errors are shown once instead of leaving the screen half-working
+  let lastErr = 0;
+  const report = (err) => { console.error(err); if (Date.now() - lastErr > 8000) { lastErr = Date.now(); toast('문제가 발생했습니다: ' + String(err?.message || err).slice(0, 120), 5000); } };
+  window.addEventListener('error', (e) => { if (e.error) report(e.error); });
+  window.addEventListener('unhandledrejection', (e) => report(e.reason));
   // auto-lock open locked note
-  setInterval(() => { if (S.open?.work.locked && !sessionValid()) { closeEditor(); lockSession(); sessionPassword = null; toast('자동 잠금되었습니다'); } }, 15000);
+  setInterval(async () => { if (S.open?.work.locked && !sessionValid()) { await closeEditor(); lockSession(); sessionPassword = null; toast('자동 잠금되었습니다'); } }, 15000);
   setInterval(checkReminders, 30000);
   navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.openNote) { const n = S.notes.find((x) => x.id === e.data.openNote); if (n) openNote(n); } });
 }
@@ -973,8 +1024,9 @@ async function recognizeWithProgress(pad, mode, { quiet = false } = {}) {
   if ((mode === 'math' || !isNative || S.settings.inkEngine === 'claude') && !S.settings.claudeKey) { needKey(mode === 'math' ? '손글씨 수식 인식' : '손글씨 인식'); return null; }
   const done = quiet ? () => {} : busy(mode === 'math' ? '수식을 인식하는 중…' : '손글씨를 인식하는 중…');
   try {
+    const strokes = pad.inkStrokes(); // taken together with the picture, before anything is awaited
     const blob = await pad.toBlob(1, '#ffffff', true, '#111111');
-    return await recognizeHandwriting({ mode, strokes: pad.inkStrokes(), pngDataURL: await readFileAs(blob), settings: S.settings });
+    return await recognizeHandwriting({ mode, strokes, pngDataURL: await readFileAs(blob), settings: S.settings });
   } catch (e) { toast('인식 실패: ' + (e.message || e), 4500); return null; } finally { done(); }
 }
 function needKey(feature) {
@@ -991,7 +1043,7 @@ async function recognizeFromPad(pad, mode, work, embedded) {
   }
   const out = await resultDialog(r, 'text', { allowSave: !embedded });
   if (!out) return;
-  if (out.action === 'save') { work.recognized = [work.recognized, out.text].filter(Boolean).join('\n'); const ta = S.open?.panel.querySelector('.sketch-text textarea'); if (ta) { ta.value = work.recognized; ta.closest('.sketch-text').classList.remove('collapsed'); } S.open?.saveNow(); toast('아래 입력란에 텍스트를 넣었습니다'); }
+  if (out.action === 'save') { work.recognized = [work.recognized, out.text].filter(Boolean).join('\n'); const ta = S.open?.panel.querySelector('.sketch-text textarea'); if (ta) { ta.value = work.recognized; ta.closest('.sketch-text').classList.remove('collapsed'); } S.open?.markDirty(); toast('아래 입력란에 텍스트를 넣었습니다'); }
   if (out.action === 'newnote') await createTextNote(work.title ? `${work.title} (텍스트)` : '손글씨 변환', textToHTML(out.text));
 }
 async function mathToNote(tex, work) {
@@ -1001,7 +1053,7 @@ async function mathToNote(tex, work) {
 async function createTextNote(title, html, extra = {}) {
   const now = Date.now();
   const n = { id: uid(), type: 'text', title, html, color: S.settings.defaultColor, createdAt: now, updatedAt: now, pinned: false, archived: false, trashedAt: null, tags: [], folderId: S.folder || null, ...extra };
-  await saveNote(n); await closeEditor(false); render(); openNote(n); return n;
+  await saveNote(n); await closeEditor(false); render(); await openNote(n); return n;
 }
 // Editable result dialog. Returns {action, text}
 function resultDialog(r, kind, { allowSave = false } = {}) {
@@ -1117,21 +1169,23 @@ function firstLine(text) {
 function deriveTitle(n) {
   if (n.type === 'checklist') { const items = (n.items || []).filter((i) => i.text.trim()); return items.length ? firstLine(items[0].text) + (items.length > 1 ? ` 외 ${items.length - 1}개` : '') : ''; }
   if (n.type === 'sketch') { if (n.recognized?.trim()) return firstLine(n.recognized); return (n.sketch?.strokes || []).length ? `손글씨 ${fmtDate(n.createdAt, false)}` : ''; }
-  const text = htmlToText(n.html || '');
+  let text = htmlToText(n.html || '');
+  if (S.profile.signature) text = text.split('\n').filter((l) => l.trim() !== `— ${S.profile.signature}`).join('\n'); // the signature is not a title
   if (text.trim()) return firstLine(text);
   return /<img/.test(n.html || '') ? `사진 노트 ${fmtDate(n.createdAt, false)}` : '';
 }
+const titleSig = (n) => { const t = n.type === 'sketch' ? (n.recognized || '') : notePlainText({ ...n, locked: false }); return `${t.length}:${t.slice(0, 80)}`; };
 function displayTitle(n) { return (n.title || '').trim() || (n.locked ? '잠긴 노트' : deriveTitle(n)) || `노트 ${fmtDate(n.createdAt, false)}`; }
 // Summarise into a short title with Claude (only when the user left the title empty and has a key)
 async function aiTitle(n) {
   if (!S.settings.aiTitle || !S.settings.claudeKey) return;
   const text = n.type === 'sketch' ? (n.recognized || '') : notePlainText(n);
   if (text.replace(/\s/g, '').length < 40) return;
-  const sig = `${text.length}:${text.slice(0, 80)}`; if (n.aiTitleSig === sig) return;
+  const sig = titleSig(n); if (n.aiTitleSig === sig) return;
   try {
     const t = await summarizeTitle({ text, settings: S.settings });
     const cur = S.notes.find((x) => x.id === n.id);
-    if (t && cur && cur.autoTitle && !(S.open && S.open.note.id === cur.id)) { cur.title = t; cur.aiTitleSig = sig; await saveNote(cur, { touch: false }); if (!S.open) render(); }
+    if (t && cur && cur.autoTitle && !cur.locked && titleSig(cur) === sig && !(S.open && S.open.note.id === cur.id)) { cur.title = t; cur.aiTitleSig = sig; await saveNote(cur, { touch: false }); if (!S.open) render(); }
   } catch { /* offline or no credit: keep first-line title */ }
 }
 
@@ -1142,15 +1196,16 @@ function keyboardHint() { if (Date.now() - kbHintShown > 8000) { kbHintShown = D
 function sketchTextPanel(work, markDirty) {
   const ta = h('textarea', { class: 'input', rows: 4, placeholder: '여기에 글자를 입력하세요. 위 손글씨의 "🔤 텍스트" 변환 결과도 여기에 들어갑니다. (검색 가능)', 'aria-label': '손글씨 노트 텍스트' }, work.recognized || '');
   ta.addEventListener('input', () => { work.recognized = ta.value; markDirty(); });
-  const panel = h('div', { class: `sketch-text ${work.recognized ? '' : ''}` },
-    h('button', { class: 'sketch-text-head', type: 'button', onclick: () => panel.classList.toggle('collapsed') }, h('span', {}, '📝 텍스트 입력란'), h('span', { class: 'muted small' }, '접기/펼치기')), ta);
+  const state = h('span', { class: 'muted small' }, '▾ 접기');
+  const panel = h('div', { class: 'sketch-text' },
+    h('button', { class: 'sketch-text-head', type: 'button', onclick: () => { const c = panel.classList.toggle('collapsed'); state.textContent = c ? '▸ 펼치기' : '▾ 접기'; } }, h('span', {}, '📝 텍스트 입력란'), state), ta);
   return panel;
 }
 
 // ---------------- handwriting input strip inside text notes ----------------
 function toggleHandInput() {
   const o = S.open; if (!o?.editor) return;
-  if (o.handPanelEl) { o.handPad?.destroy(); o.handPanelEl.remove(); o.handPanelEl = null; o.handPad = null; return; }
+  if (o.handPanelEl) { o.handTimerOff?.(); o.handPad?.destroy(); o.handPanelEl.remove(); o.handPanelEl = null; o.handPad = null; return; }
   if ((!isNative || S.settings.inkEngine === 'claude') && !S.settings.claudeKey) { needKey('손글씨 입력'); return; }
   const host = h('div', { class: 'hand-input-pad' });
   const status = h('span', { class: 'muted small' }, isNative && S.settings.inkEngine !== 'claude' ? '기기 안에서 인식 (오프라인)' : 'Claude로 인식');
@@ -1164,23 +1219,26 @@ function toggleHandInput() {
   const convert = async () => {
     clearTimeout(timer); const pad = o.handPad; if (!pad || busyNow || !pad.data.strokes.length) return;
     busyNow = true; status.textContent = '인식 중…';
+    const sent = pad.data.strokes.length;
     const r = await recognizeWithProgress(pad, 'text', { quiet: true });
-    busyNow = false; status.textContent = '쓰기를 멈추면 글자로 바뀝니다';
-    if (r?.text) { o.editor.insertHTML(escapeHTML(r.text.trim()) + '&nbsp;'); pad.data.strokes = []; pad.undoStack = []; pad.renderInk(); }
+    busyNow = false; status.textContent = S.settings.handAuto ? '쓰기를 멈추면 글자로 바뀝니다' : '"변환"을 누르면 글자로 바뀝니다';
+    if (o.handPad !== pad) return; // strip was closed meanwhile
+    if (r?.text) { o.editor.insertHTML(escapeHTML(r.text.trim()) + '&nbsp;'); pad.discard(sent); }
+    if (pad.data.strokes.length && S.settings.handAuto) timer = setTimeout(convert, 1200);
   };
   const panel = h('div', { class: 'hand-input' },
     h('div', { class: 'hand-input-bar' }, h('b', {}, '✍ 손글씨 입력'), status, h('div', { class: 'grow' }),
       h('label', { class: 'check small' }, auto, ' 자동 변환'),
       eraseBtn,
       h('button', { class: 'btn small ghost', onclick: () => { o.handPad?.undo(); } }, '↶'),
-      h('button', { class: 'btn small ghost', onclick: () => { if (o.handPad) { o.handPad.data.strokes = []; o.handPad.renderInk(); } } }, '지우기'),
+      h('button', { class: 'btn small ghost', onclick: () => { clearTimeout(timer); o.handPad?.discard(); } }, '모두 지우기'),
       h('button', { class: 'btn small', onclick: () => { o.editor.insertHTML('&nbsp;'); } }, '띄어쓰기'),
       h('button', { class: 'btn small', onclick: () => { o.editor.insertHTML('<br>'); } }, '줄바꿈'),
       h('button', { class: 'btn small primary', onclick: convert }, '변환'),
       h('button', { class: 'icon-btn small', 'aria-label': '손글씨 입력 닫기', onclick: toggleHandInput }, '✕')),
     host);
   o.panel.insertBefore(panel, o.panel.querySelector('.editor-foot'));
-  o.handPanelEl = panel;
+  o.handPanelEl = panel; o.handTimerOff = () => clearTimeout(timer);
   requestAnimationFrame(() => {
     const w = Math.max(320, Math.round(host.clientWidth || 600));
     const pad = new SketchPad(host, { w, h: 200, bg: 'lined', strokes: [] }, { onChange: () => { clearTimeout(timer); if (S.settings.handAuto) timer = setTimeout(convert, 1200); } });

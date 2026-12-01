@@ -1,11 +1,11 @@
 // Generic UI: modal dialogs, popover menus, image viewer with pinch/wheel zoom
-import { h, $ } from './util.js';
+import { h, $, download } from './util.js';
 
 export function modal({ title, body, buttons = [{ label: '닫기', value: null }], wide = false, full = false, onOpen }) {
   return new Promise((resolve) => {
     const prevFocus = document.activeElement;
     const close = (v) => { wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 160); document.removeEventListener('keydown', onKey); prevFocus?.focus?.(); resolve(v); };
-    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    const onKey = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.modal-wrap')].pop() === wrap) { e.stopImmediatePropagation(); close(null); } };
     const foot = h('div', { class: 'modal-foot' }, buttons.map((b) => h('button', {
       class: `btn ${b.primary ? 'primary' : ''} ${b.danger ? 'danger' : ''}`,
       onclick: async () => { if (b.validate && !(await b.validate())) return; close(typeof b.value === 'function' ? b.value() : b.value); },
@@ -95,6 +95,6 @@ export function openImageViewer(src, { name = 'image.png', onOCR = null } = {}) 
     btn('－', '축소', () => zoomAt(0.8)), label, btn('＋', '확대', () => zoomAt(1.25)), btn('⤢', '맞춤', () => { s = 1; x = y = 0; apply(); }),
     btn('⟳', '회전', () => { rot = (rot + 90) % 360; apply(); }),
     onOCR ? h('button', { class: 'btn small iv-ocr', onclick: () => { close(); onOCR(); } }, '🔤 텍스트 가져오기') : null,
-    btn('⬇', '저장', () => { const a = h('a', { href: src, download: name }); a.click(); }), btn('✕', '닫기', close)));
+    btn('⬇', '저장', async () => { try { download(name, await (await fetch(src)).blob()); } catch { /* ignore */ } }), btn('✕', '닫기', close)));
   document.body.append(wrap); apply();
 }
