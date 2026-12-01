@@ -1,8 +1,8 @@
 // Offline-first service worker: app shell cached, network for Google APIs.
-const CACHE = 'warps-note-v2';
+const CACHE = 'warps-note-v3';
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/app.js', 'js/util.js', 'js/db.js', 'js/crypto.js', 'js/md5.js', 'js/colornote.js', 'js/sketch.js', 'js/editor.js', 'js/ui.js', 'js/calendar.js', 'js/gdrive.js', 'js/themes.js',
-  'js/platform.js', 'js/recognize.js', 'vendor/anthropic.js', 'vendor/katex.js', 'vendor/katex.min.css'];
+  'js/platform.js', 'js/recognize.js', 'js/markdown.js', 'vendor/anthropic.js', 'vendor/katex.js', 'vendor/katex.min.css'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', (e) => {

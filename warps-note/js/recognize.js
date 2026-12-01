@@ -34,6 +34,21 @@ async function claudeJSON({ apiKey, model, imageB64, mediaType = 'image/png', pr
   return JSON.parse(text);
 }
 
+// Short title summarising a note (text only, no image)
+export async function summarizeTitle({ text, settings }) {
+  const client = await claudeClient(settings.claudeKey);
+  const params = {
+    model: settings.claudeModel, max_tokens: 1024,
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } } },
+    messages: [{ role: 'user', content: `다음 노트 내용을 대표하는 짧은 제목을 노트와 같은 언어로 만드세요. 25자 이내, 따옴표·마침표 없이.\n\n<note>\n${text.slice(0, 6000)}\n</note>` }],
+  };
+  if (settings.claudeModel !== 'claude-haiku-5-5') { params.betas = ['server-side-fallback-2026-07-01']; params.fallbacks = 'default'; }
+  const res = await client.beta.messages.create(params);
+  if (res.stop_reason === 'refusal') return null;
+  const t = JSON.parse(res.content.filter((b) => b.type === 'text').map((b) => b.text).join('')).title;
+  return String(t || '').replace(/^["'“”]+|["'“”.]+$/g, '').trim().slice(0, 40) || null;
+}
+
 // ---------- image helpers ----------
 export async function canvasFromDataURL(src, maxSide = 1568, bg = null) {
   const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
@@ -72,11 +87,13 @@ export async function recognizeHandwriting({ mode, strokes, pngDataURL, settings
 }
 
 // ---------- screenshot / photo OCR ----------
-const OCR_PROMPT = `이 이미지는 화면 캡처(스크린샷) 또는 사진입니다. 이미지에서 실제 내용에 해당하는 텍스트만 뽑아 깔끔한 노트로 정리하세요.
+const OCR_PROMPT = `이 이미지는 화면 캡처, 사진, 문서 또는 그림입니다. 이미지 속 실제 내용을 노트로 옮기세요. markdown 필드에 Markdown으로 적으세요.
 - 상태 표시줄(시간, 배터리, 신호), 내비게이션 버튼, 앱 메뉴/탭 이름, 광고, 좋아요·공유 같은 UI 요소는 제외하세요.
 - 화면 폭 때문에 끊긴 줄은 문장 단위로 이어 붙여 문단으로 만드세요.
-- 목록은 "- " 또는 "1. " 형식, 표는 Markdown 표로 유지하세요. 채팅 화면이면 "이름: 메시지" 형식으로 적으세요.
-- 원문의 내용을 바꾸거나 요약·번역하지 마세요.
+- 표는 반드시 Markdown 표(| 열 | 열 |, 둘째 줄 |---|---|)로 행과 열을 그대로 유지하세요.
+- 수식은 LaTeX로 적고, 문장 안 수식은 $...$, 따로 있는 수식은 줄을 바꿔 $$ ... $$로 감싸세요.
+- 제목은 #, 목록은 "- " 또는 "1. ", 체크 항목은 "- [ ] " / "- [x] "로 적으세요. 채팅 화면이면 "이름: 메시지" 형식으로 적으세요.
+- 원문의 내용을 바꾸거나 요약·번역하지 마세요. 글자가 없으면 그림을 한 문장으로 설명하세요.
 - title에는 내용을 대표하는 짧은 제목(30자 이내)을 넣으세요.`;
 
 export async function ocrImage({ dataURL, settings, engine }) {
@@ -87,12 +104,12 @@ export async function ocrImage({ dataURL, settings, engine }) {
     const canvas = await canvasFromDataURL(dataURL, 2400);
     const r = await WarpsNative.ocrImage({ base64: b64Of(canvas, 'image/jpeg', 0.92) });
     const text = cleanOcr(r);
-    return { engine: 'ML Kit (기기 내)', title: text.split('\n').find((l) => l.trim())?.slice(0, 30) || '캡처 텍스트', text };
+    return { engine: 'ML Kit (기기 내)', title: text.split('\n').find((l) => l.trim())?.slice(0, 30) || '캡처 텍스트', text, markdown: text.replace(/([\\`*_|#$])/g, '\\$1') };
   }
   const canvas = await canvasFromDataURL(dataURL, 1568);
   const j = await claudeJSON({ apiKey: settings.claudeKey, model: settings.claudeModel, imageB64: b64Of(canvas, 'image/jpeg', 0.9), mediaType: 'image/jpeg', prompt: OCR_PROMPT,
-    schema: { type: 'object', properties: { title: { type: 'string' }, text: { type: 'string' } }, required: ['title', 'text'], additionalProperties: false } });
-  return { engine: 'Claude', title: j.title, text: j.text };
+    schema: { type: 'object', properties: { title: { type: 'string' }, markdown: { type: 'string' } }, required: ['title', 'markdown'], additionalProperties: false } });
+  return { engine: 'Claude', title: j.title, text: j.markdown, markdown: j.markdown };
 }
 
 // Local clean-up for ML Kit OCR output (no network):

@@ -33,6 +33,30 @@ export function blobToBase64(blob) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
 }
 
+// ---------- clipboard (explicit paste button; works even when the keyboard's clipboard panel can't insert) ----------
+// Returns { text } or { image: dataURL } or null
+export async function readClipboard() {
+  if (isNative) {
+    const { Clipboard } = await native();
+    const r = await Clipboard.read();
+    if (!r?.value) return null;
+    if (String(r.type || '').startsWith('image/') || String(r.value).startsWith('data:image/')) return { image: r.value.startsWith('data:') ? r.value : `data:${r.type};base64,${r.value}` };
+    return { text: r.value };
+  }
+  if (navigator.clipboard?.read) {
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (imgType) { const b = await item.getType(imgType); return { image: await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(b); }) }; }
+        if (item.types.includes('text/html')) return { html: await (await item.getType('text/html')).text(), text: item.types.includes('text/plain') ? await (await item.getType('text/plain')).text() : '' };
+        if (item.types.includes('text/plain')) return { text: await (await item.getType('text/plain')).text() };
+      }
+    } catch { /* permission denied -> try readText */ }
+  }
+  if (navigator.clipboard?.readText) return { text: await navigator.clipboard.readText() };
+  return null;
+}
+
 // ---------- reminders: exact native alarms on Android ----------
 const notifId = (noteId) => { let h = 0; for (const c of noteId) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h) % 2000000000 + 1; };
 export async function scheduleReminder(note) {

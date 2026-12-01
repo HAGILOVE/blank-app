@@ -77,14 +77,14 @@ export function mapRecord(r) {
   const raw = String(r.note ?? '');
   const note = {
     id: uid(), title: String(r.title ?? '').trim(), color: Math.max(0, Math.min(8, Number(r.color_index ?? 2) || 0)),
-    createdAt: created, updatedAt: modified, pinned: false, tags: ['ColorNote'], folderId: null,
+    createdAt: created, updatedAt: modified, pinned: false, tags: ['가져옴'], folderId: null,
     archived: Number(r.active_state ?? 0) !== 0, trashedAt: null, source: { app: 'colornote', id: r._id ?? null },
   };
   const rem = Number(r.reminder_date || 0);
   if (rem > 0) note.reminder = { at: rem, allDay: Number(r.reminder_type) === 16, repeat: 'none', done: rem < Date.now() };
   if (encrypted) {
     note.type = 'text';
-    note.html = textToHTML('[ColorNote에서 잠긴 노트입니다. ColorNote에서 잠금을 해제한 후 다시 백업/가져오기 하세요.]');
+    note.html = textToHTML('[원래 노트앱에서 잠긴 노트입니다. 원래 앱에서 잠금을 해제한 후 다시 백업해서 가져오세요.]');
     note.tags.push('잠김-원본');
   } else if (type === 16 || /^\s*\[( |V|v|x|X)\]/m.test(raw) && type !== 0) {
     note.type = 'checklist';

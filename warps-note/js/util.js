@@ -127,9 +127,10 @@ export async function download(name, data, type = 'application/octet-stream') {
 }
 
 let toastTimer;
-export function toast(msg, ms = 2200) {
+export function toast(msg, ms = 2200, action = null) {
   let t = $('#toast');
   if (!t) { t = h('div', { id: 'toast', role: 'status' }); document.body.append(t); }
-  t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+  t.textContent = msg; t.classList.add('show'); t.classList.toggle('has-action', !!action);
+  if (action) t.append(h('button', { class: 'toast-act', onclick: () => { t.classList.remove('show'); action.onClick(); } }, action.label));
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), action ? Math.max(ms, 5000) : ms);
 }

@@ -3,12 +3,13 @@
 import { h, sanitizeHTML, fmtDate, toast } from './util.js';
 import { popMenu } from './ui.js';
 import { renderMath } from './recognize.js';
+import { readClipboard } from './platform.js';
 
 export const TEXT_COLORS = ['#111827', '#6b7280', '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed', '#db2777', '#ffffff'];
 export const HILITE_COLORS = ['#fef08a', '#bbf7d0', '#bae6fd', '#fbcfe8', '#fed7aa', '#ddd6fe', '#e5e7eb', 'transparent'];
 const FONTS = [['기본', 'inherit'], ['고딕', "'Noto Sans KR', sans-serif"], ['명조', "'Nanum Myeongjo', serif"], ['손글씨', "'Nanum Pen Script', cursive"], ['둥근', "'Gowun Dodum', sans-serif"], ['코드', 'ui-monospace, monospace']];
 
-export function createRichEditor(host, html, { onChange, onPickImage, onSketch, onImageOpen, onEditSketch, onMath, onImageOCR, placeholder = '내용을 입력하세요…' }) {
+export function createRichEditor(host, html, { onChange, onPickImage, onSketch, onImageOpen, onEditSketch, onMath, onImageOCR, onHandInput, placeholder = '내용을 입력하세요…' }) {
   const area = h('div', { class: 'rich-area', contenteditable: 'true', spellcheck: 'true', 'data-placeholder': placeholder, role: 'textbox', 'aria-multiline': 'true' });
   area.innerHTML = sanitizeHTML(html || '');
   let savedRange = null;
@@ -24,7 +25,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     span.append(r.extractContents()); r.insertNode(span);
     s.removeAllRanges(); const nr = document.createRange(); nr.selectNodeContents(span); s.addRange(nr); saveSel(); changed();
   }
-  function insertHTML(htmlStr) { restoreSel(); document.execCommand('insertHTML', false, htmlStr); saveSel(); changed(); }
+  function insertHTML(htmlStr) { restoreSel(); document.execCommand('insertHTML', false, htmlStr); saveSel(); changed(); if (htmlStr.includes('math-tex')) renderAllMath(); }
   const escTex = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function insertMath(tex) {
     if (!tex) return;
@@ -80,7 +81,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
 
   const stateBtns = { bold: B(h('b', {}, 'B'), '굵게 (Ctrl+B)', () => exec('bold')), italic: B(h('i', {}, 'I'), '기울임 (Ctrl+I)', () => exec('italic')), underline: B(h('u', {}, 'U'), '밑줄 (Ctrl+U)', () => exec('underline')), strikeThrough: B(h('s', {}, 'S'), '취소선', () => exec('strikeThrough')) };
   const toolbar = h('div', { class: 'toolbar rich-toolbar', role: 'toolbar', 'aria-label': '서식' },
-    B('↶', '실행 취소', () => exec('undo')), B('↷', '다시 실행', () => exec('redo')), h('span', { class: 'tb-sep' }),
+    B('↶', '실행 취소', () => exec('undo')), B('↷', '다시 실행', () => exec('redo')), B('📋', '붙여넣기 (클립보드)', () => { saveSel(); pasteButton(); }), h('span', { class: 'tb-sep' }),
     B('¶', '문단 스타일', blockMenu), B('가', '글꼴', fontMenu), B(h('span', { class: 'size-ico' }, 'T↕'), '글자 크기', sizeMenu), h('span', { class: 'tb-sep' }),
     Object.values(stateBtns), B(h('span', { class: 'ul-ico' }, 'U〰'), '밑줄 종류', underlineMenu), fontColorBtn, hiliteBtn,
     B('x²', '위 첨자', () => exec('superscript')), B('x₂', '아래 첨자', () => exec('subscript')), h('span', { class: 'tb-sep' }),
@@ -88,6 +89,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
     B('⇥', '들여쓰기', () => exec('indent')), B('⇤', '내어쓰기', () => exec('outdent')), B('≡', '정렬', alignMenu), h('span', { class: 'tb-sep' }),
     B('🖼', '사진 삽입', () => { saveSel(); onPickImage?.((src) => insertHTML(`<img src="${src}" class="note-img" data-w="100"><div><br></div>`)); }),
     B('✍', '손글씨 삽입', () => { saveSel(); onSketch?.(null, (src, id) => insertHTML(`<img src="${src}" class="note-img sketch-img" data-sketch="${id}" data-w="60"><div><br></div>`)); }),
+    B(h('span', { class: 'hand-ico' }, '✍가'), '손글씨로 입력 (쓰면 글자로 바뀜)', () => { saveSel(); onHandInput?.(); }),
     B('∑', '수식 (손글씨/LaTeX)', () => { saveSel(); onMath?.(null, (tex) => insertMath(tex)); }),
     B('＋', '삽입', insertMenu), micBtn, B('⌫', '서식 지우기', () => { exec('removeFormat'); exec('unlink'); }));
 
@@ -95,12 +97,36 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
   document.addEventListener('selectionchange', updateState);
 
   area.addEventListener('input', changed);
-  area.addEventListener('paste', (e) => {
-    const dt = e.clipboardData; const file = [...(dt?.files || [])].find((f) => f.type.startsWith('image/'));
-    if (file) { e.preventDefault(); onPickImage?.((src) => insertHTML(`<img src="${src}" class="note-img" data-w="100"><div><br></div>`), file); return; }
-    const html = dt?.getData('text/html');
-    if (html) { e.preventDefault(); document.execCommand('insertHTML', false, sanitizeHTML(html)); changed(); }
+  // Paste handling shared by the paste event, keyboard clipboard panels (beforeinput insertFromPaste)
+  // and drag & drop: images become note images, HTML is sanitised, plain text keeps its line breaks.
+  const textHTML = (t) => t.replace(/\r\n?/g, '\n').split('\n').map((l) => escTex(l)).join('<br>');
+  function insertTransfer(dt) {
+    if (!dt) return false;
+    const file = [...(dt.files || [])].find((f) => f.type.startsWith('image/'))
+      || [...(dt.items || [])].filter((it) => it.kind === 'file' && it.type.startsWith('image/')).map((it) => it.getAsFile()).find(Boolean);
+    if (file) { onPickImage?.((src) => insertHTML(`<img src="${src}" class="note-img" data-w="100"><div><br></div>`), file); return true; }
+    const html = dt.getData?.('text/html');
+    if (html && sanitizeHTML(html).trim()) { insertHTML(sanitizeHTML(html)); return true; }
+    const text = dt.getData?.('text/plain') || dt.getData?.('text');
+    if (text) { insertHTML(textHTML(text)); return true; }
+    return false;
+  }
+  area.addEventListener('paste', (e) => { saveSel(); if (insertTransfer(e.clipboardData)) e.preventDefault(); });
+  area.addEventListener('beforeinput', (e) => {
+    if ((e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop' || e.inputType === 'insertFromYank') && e.dataTransfer) {
+      saveSel(); if (insertTransfer(e.dataTransfer)) e.preventDefault();
+    }
   });
+  area.addEventListener('drop', (e) => { if ([...(e.dataTransfer?.files || [])].some((f) => f.type.startsWith('image/'))) { e.preventDefault(); insertTransfer(e.dataTransfer); } });
+  async function pasteButton() {
+    try {
+      const c = await readClipboard();
+      if (!c) { toast('클립보드가 비어 있습니다'); return; }
+      if (c.image) { const blob = await (await fetch(c.image)).blob(); onPickImage?.((src) => insertHTML(`<img src="${src}" class="note-img" data-w="100"><div><br></div>`), new File([blob], 'clip.png', { type: blob.type || 'image/png' })); return; }
+      if (c.html && sanitizeHTML(c.html).trim()) { insertHTML(sanitizeHTML(c.html)); return; }
+      if (c.text) insertHTML(textHTML(c.text)); else toast('붙여넣을 내용이 없습니다');
+    } catch (err) { toast('클립보드를 읽지 못했습니다: ' + (err?.message || err)); }
+  }
   area.addEventListener('click', (e) => {
     const t = e.target;
     if (t.matches('input[type=checkbox]')) { t.toggleAttribute('checked', t.checked); changed(); }
@@ -111,19 +137,51 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
         { label: '삭제', icon: '🗑', danger: true, onClick: () => { mathEl.remove(); changed(); } }]);
       return;
     }
-    if (t.matches('img.note-img')) {
-      const sizeItems = [25, 50, 75, 100].map((w) => ({ label: `크기 ${w}%`, checked: t.dataset.w == w, onClick: () => { t.dataset.w = w; t.style.width = w + '%'; changed(); } }));
-      popMenu(t, [{ label: '확대해서 보기', icon: '🔍', onClick: () => onImageOpen?.(t.src) },
-        { label: '이미지에서 텍스트 추출', icon: '🔤', onClick: () => onImageOCR?.(t.src, (text) => { const div = document.createElement('div'); div.innerHTML = text.split('\n').map((l) => `<div>${escTex(l) || '<br>'}</div>`).join(''); t.after(div); changed(); }) },
-        t.dataset.sketch ? { label: '손글씨 편집', icon: '✍', onClick: () => onEditSketch?.(t.dataset.sketch, (src) => { t.src = src; changed(); }) } : null,
-        { sep: true }, ...sizeItems, { sep: true }, { label: '삭제', icon: '🗑', danger: true, onClick: () => { t.remove(); changed(); } }]);
-    }
+    if (t.matches('img.note-img')) imageMenu(t);
   });
   area.addEventListener('dblclick', (e) => { if (e.target.matches('img.note-img')) onImageOpen?.(e.target.src); });
+  function imageMenu(t, ocrFirst = false) {
+    const sizeItems = [25, 50, 75, 100].map((w) => ({ label: `크기 ${w}%`, checked: t.dataset.w == w, onClick: () => { t.dataset.w = w; t.style.width = w + '%'; changed(); } }));
+    const ocr = { label: '텍스트 가져오기 (표·수식 유지)', icon: '🔤', onClick: () => onImageOCR?.(t.src, (html) => { const div = document.createElement('div'); div.innerHTML = html; t.after(div); renderAllMath(); changed(); }) };
+    const items = [{ label: '확대해서 보기', icon: '🔍', onClick: () => onImageOpen?.(t.src) },
+      t.dataset.sketch ? { label: '손글씨 편집', icon: '✍', onClick: () => onEditSketch?.(t.dataset.sketch, (src) => { t.src = src; changed(); }) } : null,
+      { sep: true }, ...sizeItems, { sep: true }, { label: '삭제', icon: '🗑', danger: true, onClick: () => { t.remove(); changed(); } }];
+    popMenu(t, ocrFirst ? [ocr, ...items] : [items[0], ocr, ...items.slice(1)]);
+  }
+  // Long-press (touch / pen / mouse hold) or right-click on an image -> menu with "텍스트 가져오기" first
+  let pressTimer = null, pressXY = null;
+  area.addEventListener('pointerdown', (e) => {
+    if (!e.target.matches('img.note-img')) return;
+    pressXY = [e.clientX, e.clientY]; const t = e.target;
+    pressTimer = setTimeout(() => { pressTimer = null; t.dataset.longpress = '1'; navigator.vibrate?.(30); imageMenu(t, true); }, 550);
+  });
+  const cancelPress = (e) => { if (pressTimer && (!pressXY || e.type !== 'pointermove' || Math.hypot(e.clientX - pressXY[0], e.clientY - pressXY[1]) > 10)) { clearTimeout(pressTimer); pressTimer = null; } };
+  ['pointerup', 'pointercancel', 'pointermove', 'pointerleave'].forEach((ev) => area.addEventListener(ev, cancelPress));
+  area.addEventListener('contextmenu', (e) => { if (e.target.matches('img.note-img')) { e.preventDefault(); clearTimeout(pressTimer); if (!e.target.dataset.longpress) imageMenu(e.target, true); } });
+  area.addEventListener('click', (e) => { if (e.target.dataset?.longpress) { delete e.target.dataset.longpress; e.stopImmediatePropagation(); document.querySelector('.pop-menu') && 0; } }, true);
   area.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); insertHTML(`${fmtDate(Date.now())}&nbsp;`); }
     if (e.key === 'Tab') { e.preventDefault(); exec(e.shiftKey ? 'outdent' : 'indent'); }
+    if (e.key === ' ' && !e.isComposing) markdownShortcut(e);
   });
+  // Markdown-style shortcuts typed at the start of a line: "- " "* " "1. " "[] " "# " "## " "> " "---"
+  function markdownShortcut(e) {
+    const s = getSelection(); if (!s.rangeCount || !s.isCollapsed) return;
+    const node = s.anchorNode; if (node?.nodeType !== 3 || !area.contains(node)) return;
+    const before = node.textContent.slice(0, s.anchorOffset);
+    const block = node.parentElement?.closest('div, p, li, h1, h2, h3, blockquote') || area;
+    if (block !== area && block.firstChild !== node && !(block.firstChild?.nodeType === 1 && block.firstChild.contains(node))) return;
+    const map = { '-': 'insertUnorderedList', '*': 'insertUnorderedList', '1.': 'insertOrderedList', '#': 'h1', '##': 'h2', '###': 'h3', '>': 'blockquote', '[]': 'check', '---': 'hr' };
+    const cmd = map[before.trim()]; if (!cmd || before !== before.trimStart()) return;
+    if (block.closest('li') && cmd.startsWith('insert')) return;
+    e.preventDefault();
+    const r = document.createRange(); r.setStart(node, 0); r.setEnd(node, s.anchorOffset); s.removeAllRanges(); s.addRange(r); document.execCommand('delete');
+    if (cmd === 'check') document.execCommand('insertHTML', false, '<input type="checkbox">&nbsp;');
+    else if (cmd === 'hr') document.execCommand('insertHTML', false, '<hr><div><br></div>');
+    else if (cmd.startsWith('insert')) document.execCommand(cmd);
+    else document.execCommand('formatBlock', false, cmd);
+    saveSel(); changed();
+  }
   // apply stored image widths, render formulas
   area.querySelectorAll('img.note-img').forEach((img) => { img.style.width = (img.dataset.w || 100) + '%'; });
   renderAllMath();
@@ -138,7 +196,7 @@ export function createRichEditor(host, html, { onChange, onPickImage, onSketch, 
       clone.querySelectorAll('.math-tex').forEach((el) => { el.textContent = `$${el.dataset.tex}$`; el.removeAttribute('data-rendered'); });
       return sanitizeHTML(clone.innerHTML);
     },
-    insertMath, insertHTML,
+    insertMath, insertHTML, saveSel, restoreSel,
     destroy: () => { document.removeEventListener('selectionchange', saveSel); document.removeEventListener('selectionchange', updateState); recog?.stop(); },
   };
 }

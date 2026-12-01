@@ -66,7 +66,7 @@ export function popMenu(anchor, items) {
 }
 
 // Full-screen image viewer: pinch, ctrl/wheel, double-tap, buttons, rotate, download
-export function openImageViewer(src, { name = 'image.png' } = {}) {
+export function openImageViewer(src, { name = 'image.png', onOCR = null } = {}) {
   let s = 1, x = 0, y = 0, rot = 0; const ptrs = new Map(); let pinch = null, drag = null, lastTap = 0;
   const img = h('img', { src, class: 'iv-img', draggable: false, alt: '' });
   const label = h('span', { class: 'iv-zoom' }, '100%');
@@ -94,6 +94,7 @@ export function openImageViewer(src, { name = 'image.png' } = {}) {
   const wrap = h('div', { class: 'image-viewer' }, stage, h('div', { class: 'iv-bar' },
     btn('－', '축소', () => zoomAt(0.8)), label, btn('＋', '확대', () => zoomAt(1.25)), btn('⤢', '맞춤', () => { s = 1; x = y = 0; apply(); }),
     btn('⟳', '회전', () => { rot = (rot + 90) % 360; apply(); }),
+    onOCR ? h('button', { class: 'btn small iv-ocr', onclick: () => { close(); onOCR(); } }, '🔤 텍스트 가져오기') : null,
     btn('⬇', '저장', () => { const a = h('a', { href: src, download: name }); a.click(); }), btn('✕', '닫기', close)));
   document.body.append(wrap); apply();
 }

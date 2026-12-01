@@ -250,3 +250,28 @@ input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; }
 .rec-table > div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; background: var(--surface2); border-radius: 8px; flex-wrap: wrap; }
 .rec-table span { color: var(--muted); }
 .np.sketch .np-text { margin-top: 6px; }
+
+/* v1.2 */
+#toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 12px; padding-right: 8px; }
+.toast-act { background: transparent; border: 0; color: #a5b4fc; font-weight: 700; padding: 4px 8px; border-radius: 999px; }
+.sketch-text { border-top: 1px solid var(--border); background: var(--surface); padding: 6px 10px 10px; flex-shrink: 0; }
+.sketch-text textarea { resize: vertical; min-height: 70px; max-height: 40vh; }
+.sketch-text.collapsed textarea { display: none; }
+.sketch-text-head { display: flex; justify-content: space-between; width: 100%; border: 0; background: transparent; padding: 4px 2px 6px; font-weight: 600; }
+.hand-input { border-top: 2px solid var(--accent); background: var(--surface); flex-shrink: 0; }
+.hand-input-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; flex-wrap: wrap; }
+.hand-input-pad { position: relative; height: 170px; background: var(--paper); margin: 0 10px 10px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+.hand-ico { font-size: .8rem; font-weight: 700; }
+.ocr-preview { min-height: 120px; max-height: 45vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px !important; background: var(--paper); }
+.rich-area th { background: var(--surface2); font-weight: 700; }
+.rich-area .math-tex.display { display: block; text-align: center; margin: 6px 0; }
+.iv-ocr { background: #fff2; color: #fff; border-color: #fff5; }
+.help-item summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 1.02rem; list-style: none; }
+.help-item summary::-webkit-details-marker { display: none; }
+.help-item ul { margin: 6px 0 0; padding-left: 22px; line-height: 1.75; color: var(--text); }
+.help-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 14%, transparent); font-size: .95rem; flex-shrink: 0; }
+.help-hero h2 { margin: 0; }
+.onboard { text-align: center; padding: 18px 6px 4px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.ob-ico { width: 74px; height: 74px; border-radius: 22px; background: color-mix(in srgb, var(--accent) 16%, transparent); display: grid; place-items: center; font-size: 2.1rem; font-weight: 700; color: var(--accent); }
+.onboard h2 { margin: 6px 0 0; font-size: 1.2rem; } .onboard p { margin: 0; color: var(--muted); line-height: 1.6; max-width: 380px; }
+.ob-dots { display: flex; gap: 6px; margin: 6px 0; } .ob-dots span { width: 8px; height: 8px; border-radius: 50%; background: var(--border); } .ob-dots span.on { background: var(--accent); width: 20px; border-radius: 4px; }

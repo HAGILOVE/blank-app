@@ -10,14 +10,15 @@ import { gdrive, mergeData } from './gdrive.js';
 import { importColorNoteFile } from './colornote.js';
 import { THEMES, NOTE_COLORS, ACCENTS, FONT_CHOICES, applyTheme } from './themes.js';
 import { isNative, isDesktop, desktopGoogleToken, shareText, openExternal, scheduleReminder, cancelReminder, nativeGoogleToken, nativeGoogleLogout, initNative, setStatusBar } from './platform.js';
-import { recognizeHandwriting, ocrImage, renderMath, CLAUDE_MODELS } from './recognize.js';
+import { recognizeHandwriting, ocrImage, renderMath, summarizeTitle, CLAUDE_MODELS } from './recognize.js';
+import { markdownToHTML } from './markdown.js';
 
 const DEFAULT_SETTINGS = {
   theme: 'auto', accent: null, font: 'system', fontScale: 100, density: 'comfortable', layout: 'grid', sort: 'updated',
   defaultColor: 2, weekStart: 0, autoLockMin: 5, appLock: false, trashDays: 30,
   penSensitivity: 1, fingerDraw: true, penSize: 4, gClientId: '', autoSync: true, showPreview: true,
   gDesktopClientId: '', gDesktopSecret: '',
-  claudeKey: '', claudeModel: 'claude-opus-5-5', inkEngine: 'auto', inkLang: 'ko', ocrEngine: 'auto', ocrKeepImage: true,
+  claudeKey: '', claudeModel: 'claude-opus-5-5', inkEngine: 'auto', inkLang: 'ko', ocrEngine: 'auto', ocrKeepImage: true, aiTitle: true, handAuto: true,
 };
 const DEFAULT_PROFILE = { name: '', nickname: '', email: '', phone: '', birthday: '', org: '', title: '', homepage: '', bio: '', avatar: '', signature: '', updatedAt: 0, google: null };
 
@@ -131,6 +132,7 @@ const VIEWS = [
   ['all', '📒', '모든 노트'], ['calendar', '📅', '캘린더'], ['reminders', '⏰', '리마인더'], ['pinned', '📌', '고정됨'],
   ['sketch', '✍️', '손글씨'], ['locked', '🔒', '잠긴 노트'], ['archive', '🗄️', '보관함'], ['trash', '🗑️', '휴지통'],
 ];
+const PAGE_TITLES = { settings: '설정', profile: '사용자 정보', import: '가져오기 / 백업', help: '사용 설명서' };
 function renderShell() {
   const side = $('#sidebar'); side.innerHTML = '';
   const avatar = S.profile.avatar ? h('img', { src: S.profile.avatar, alt: '' }) : h('span', {}, (S.profile.nickname || S.profile.name || 'W').slice(0, 1));
@@ -147,6 +149,7 @@ function renderShell() {
     h('div', { class: 'side-sec' }, h('span', {}, '색상')),
     h('div', { class: 'color-filter' }, NOTE_COLORS.map((c, i) => h('button', { class: `cdot ${S.color === i ? 'sel' : ''}`, style: { background: c.hex }, title: c.name, 'aria-label': `${c.name} 노트만 보기`, onclick: () => { S.color = S.color === i ? null : i; if (['calendar', 'settings', 'profile'].includes(S.view)) S.view = 'all'; render(); } }))),
     h('nav', { class: 'side-nav bottom' },
+      h('button', { class: `nav-item ${S.view === 'help' ? 'active' : ''}`, onclick: () => go('help') }, h('span', { class: 'ni' }, '❓'), h('span', {}, '사용 설명서')),
       h('button', { class: `nav-item ${S.view === 'import' ? 'active' : ''}`, onclick: () => go('import') }, h('span', { class: 'ni' }, '📥'), h('span', {}, '가져오기 / 백업')),
       h('button', { class: `nav-item ${S.view === 'settings' ? 'active' : ''}`, onclick: () => go('settings') }, h('span', { class: 'ni' }, '⚙️'), h('span', {}, '설정'))),
   );
@@ -163,12 +166,13 @@ function render() {
   const main = $('#main'); main.innerHTML = '';
   const titles = Object.fromEntries(VIEWS.map(([k, , l]) => [k, l]));
   const folder = S.foldersMeta.list.find((f) => f.id === S.folder);
-  $('#view-title').textContent = folder ? `📁 ${folder.name}` : ({ ...titles, settings: '설정', profile: '사용자 정보', import: '가져오기 / 백업' }[S.view] || '노트');
-  $('#search').closest('.search').hidden = ['settings', 'profile', 'import', 'calendar'].includes(S.view);
+  $('#view-title').textContent = folder ? `📁 ${folder.name}` : ({ ...titles, ...PAGE_TITLES }[S.view] || '노트');
+  $('#search').closest('.search').hidden = ['settings', 'profile', 'import', 'calendar', 'help'].includes(S.view);
   if (S.view === 'calendar') return main.append(viewCalendar());
   if (S.view === 'settings') return main.append(viewSettings());
   if (S.view === 'profile') return main.append(viewProfile());
   if (S.view === 'import') return main.append(viewImport());
+  if (S.view === 'help') return main.append(viewHelp());
   main.append(viewList());
 }
 
@@ -184,7 +188,7 @@ function viewList() {
   if (!list.length) {
     return h('div', {}, bar, h('div', { class: 'empty' }, h('div', { class: 'empty-ico' }, S.view === 'trash' ? '🗑️' : '📝'),
       h('p', {}, S.q ? '검색 결과가 없습니다.' : S.view === 'trash' ? '휴지통이 비어 있습니다.' : '노트가 없습니다.'),
-      S.view === 'all' && !S.q ? h('div', { class: 'row center' }, h('button', { class: 'btn primary', onclick: () => newNote('text') }, '＋ 새 노트'), h('button', { class: 'btn', onclick: () => go('import') }, 'ColorNote에서 가져오기')) : null));
+      S.view === 'all' && !S.q ? h('div', { class: 'row center' }, h('button', { class: 'btn primary', onclick: () => newNote('text') }, '＋ 새 노트'), h('button', { class: 'btn', onclick: () => go('import') }, '다른 노트앱에서 가져오기'), h('button', { class: 'btn ghost', onclick: () => go('help') }, '❓ 사용 방법')) : null));
   }
   return h('div', {}, bar, h('div', { class: `note-${S.settings.layout}` }, list.map(noteCard)));
 }
@@ -204,7 +208,7 @@ function noteCard(n) {
   const folder = S.foldersMeta.list.find((f) => f.id === n.folderId);
   return h('article', { class: 'note-card', tabindex: 0, style: { '--nc': c.hex }, onclick: () => openNote(n), onkeydown: (e) => { if (e.key === 'Enter') openNote(n); },
     oncontextmenu: (e) => { e.preventDefault(); noteMenu(e.currentTarget, n); } },
-  h('header', {}, h('h3', {}, n.pinned ? '📌 ' : '', n.title || '제목 없음'),
+  h('header', {}, h('h3', {}, n.pinned ? '📌 ' : '', displayTitle(n)),
     h('button', { class: 'icon-btn small', 'aria-label': '노트 메뉴', onclick: (e) => { e.stopPropagation(); noteMenu(e.currentTarget, n); } }, '⋮')),
   S.settings.showPreview ? preview : null,
   h('footer', {}, h('span', {}, fmtRelative(n.updatedAt)),
@@ -228,7 +232,7 @@ function noteMenu(anchor, n) {
 }
 async function trashNote(n) {
   n.trashedAt = Date.now(); await saveNote(n, { touch: true }); render();
-  toast('휴지통으로 이동했습니다');
+  toast('휴지통으로 이동했습니다', 5000, { label: '실행 취소', onClick: async () => { n.trashedAt = null; await saveNote(n); render(); toast('복원했습니다'); } });
 }
 async function emptyTrash() {
   if (!(await confirmDialog('휴지통의 모든 노트를 영구 삭제할까요?', { danger: true, okLabel: '모두 삭제' }))) return;
@@ -236,7 +240,7 @@ async function emptyTrash() {
   render();
 }
 async function duplicateNote(n) {
-  const c = JSON.parse(JSON.stringify(n)); c.id = uid(); c.title = `${n.title || '제목 없음'} (사본)`; c.createdAt = Date.now(); c.pinned = false; delete c.history; delete c.source;
+  const c = JSON.parse(JSON.stringify(n)); c.id = uid(); c.title = `${displayTitle(n)} (사본)`; c.createdAt = Date.now(); c.pinned = false; delete c.history; delete c.source;
   await saveNote(c); render(); toast('복제했습니다');
 }
 
@@ -303,11 +307,12 @@ async function openNote(n, isNew = false) {
   const work = { ...n, ...(plain || {}) }; // working copy (plaintext)
   const panel = h('section', { class: 'editor-panel', style: { '--nc': NOTE_COLORS[n.color ?? 2].hex }, role: 'dialog', 'aria-label': '노트 편집' });
   S.open = { note: n, work, panel, dirty: false };
+  S.open.titleIn = null;
   const saveNow = debounce(() => persistOpen(), 600);
   const markDirty = () => { S.open.dirty = true; saveNow(); updateFooter(); };
   S.open.saveNow = saveNow;
 
-  const titleIn = h('input', { class: 'title-input', value: work.title || '', placeholder: '제목', 'aria-label': '제목', oninput: () => { work.title = titleIn.value; markDirty(); } });
+  const titleIn = h('input', { class: 'title-input', value: work.title || '', placeholder: '제목 (비워 두면 자동으로 만들어짐)', 'aria-label': '제목', oninput: () => { work.title = titleIn.value; work.autoTitle = !titleIn.value.trim(); markDirty(); } });
   const colorBtn = h('button', { class: 'icon-btn color-btn', title: '노트 색상', 'aria-label': '노트 색상', style: { background: NOTE_COLORS[work.color ?? 2].hex }, onclick: (e) => popMenu(e.currentTarget, [{ el: h('div', { class: 'pop-pad' }, h('div', { class: 'pop-title' }, '노트 색상'), h('div', { class: 'swatch-grid' }, NOTE_COLORS.map((c, i) => h('button', { class: `swatch ${work.color === i ? 'sel' : ''}`, style: { background: c.hex }, title: c.name, onclick: () => { $('.pop-menu')?.remove(); work.color = i; colorBtn.style.background = c.hex; panel.style.setProperty('--nc', c.hex); markDirty(); } })))) }]) });
   const pinBtn = h('button', { class: `icon-btn ${work.pinned ? 'on' : ''}`, title: '상단 고정', 'aria-label': '상단 고정', onclick: () => { work.pinned = !work.pinned; pinBtn.classList.toggle('on', work.pinned); markDirty(); } }, '📌');
   const remBtn = h('button', { class: `icon-btn ${work.reminder && !work.reminder.done ? 'on' : ''}`, title: '리마인더 / 날짜', 'aria-label': '리마인더', onclick: () => reminderDialog(work, () => { remBtn.classList.toggle('on', !!work.reminder && !work.reminder.done); markDirty(); updateFooter(); }) }, '⏰');
@@ -316,6 +321,7 @@ async function openNote(n, isNew = false) {
     else { if (!(await confirmDialog('이 노트의 잠금을 해제할까요? 내용이 암호화되지 않은 상태로 저장됩니다.'))) return; work.locked = false; }
     lockBtn.classList.toggle('on', work.locked); lockBtn.textContent = work.locked ? '🔒' : '🔓'; markDirty(); toast(work.locked ? '노트를 잠갔습니다 (AES-256 암호화)' : '잠금을 해제했습니다');
   } }, work.locked ? '🔒' : '🔓');
+  S.open.titleIn = titleIn;
   const head = h('header', { class: 'editor-head' },
     h('button', { class: 'icon-btn', 'aria-label': '뒤로', title: '닫기 (Esc)', onclick: () => closeEditor() }, '←'), titleIn, colorBtn, pinBtn, remBtn, lockBtn,
     h('button', { class: 'icon-btn', 'aria-label': '더보기', onclick: (e) => editorMore(e.currentTarget) }, '⋮'));
@@ -338,9 +344,10 @@ async function openNote(n, isNew = false) {
       onPickImage: (insert, file) => pickImage(insert, file),
       onSketch: (id, insert) => openSketchModal(work, null, insert),
       onEditSketch: (id, replace) => openSketchModal(work, id, replace),
-      onImageOpen: (src) => openImageViewer(src),
+      onImageOpen: (src) => openImageViewer(src, { onOCR: () => ocrToNote(src) }),
       onMath: (tex, done) => mathDialog(tex, done),
-      onImageOCR: async (src, insert) => { const r = await runOCR(src); if (r) insert(r.text); },
+      onImageOCR: async (src, insert) => { const r = await runOCR(src); if (r) { const html = await previewOCR(r, src, { forInsert: true }); if (html) insert(html); } },
+      onHandInput: () => toggleHandInput(),
     });
   } else if (work.type === 'checklist') buildChecklist(body, work, markDirty);
   else if (work.type === 'sketch') buildSketch(body, work, markDirty);
@@ -358,6 +365,10 @@ async function persistOpen() {
   const { note, work } = o;
   if (o.editor) work.html = o.editor.getHTML();
   if (o.pad) { work.sketch = { ...o.pad.data }; work.thumb = await makeThumb(o.pad); }
+  if (!String(work.title || '').trim() || work.autoTitle) {
+    const t = deriveTitle(work);
+    if (t !== (work.title || '')) { work.title = t; work.autoTitle = true; if (o.titleIn && document.activeElement !== o.titleIn) o.titleIn.value = t; }
+  }
   // version history (text/checklist only, unlocked only), max 20, at most one snapshot / 5 min
   if (!work.locked && work.type !== 'sketch') {
     const snap = work.type === 'text' ? work.html : JSON.stringify(work.items);
@@ -385,6 +396,8 @@ async function closeEditor(rerender = true) {
   // auto-delete empty new notes
   const n = o.note; const empty = !n.title && !n.locked && ((n.type === 'text' && !htmlToText(n.html || '').trim() && !/<img/.test(n.html || '')) || (n.type === 'checklist' && !(n.items || []).length) || (n.type === 'sketch' && !(n.sketch?.strokes || []).length));
   if (empty) await destroyNote(n);
+  else if (n.autoTitle && !n.locked) aiTitle(n);
+  o.handPad?.destroy();
   o.panel.classList.remove('open'); setTimeout(() => o.panel.remove(), 180);
   document.body.classList.remove('editing'); S.open = null;
   if (rerender) render();
@@ -499,6 +512,7 @@ function buildSketch(body, work, markDirty, { embedded = false } = {}) {
   };
   document.addEventListener('keydown', keys);
   body.append(bar, host); updUndo();
+  if (!embedded) body.append(sketchTextPanel(work, markDirty));
   return pad;
 }
 // Handwriting inside a text note: edit in a modal, stored as vectors (note.sketches[id]) + PNG image in the text
@@ -637,7 +651,7 @@ function toMarkdown(n) {
     }).join('');
     body = md(d.body).replace(/\n{3,}/g, '\n\n').trim();
   }
-  return `# ${n.title || '제목 없음'}\n\n${body}\n\n---\n작성: ${fmtDate(n.createdAt)} · 수정: ${fmtDate(n.updatedAt)}\n`;
+  return `# ${displayTitle(n)}\n\n${body}\n\n---\n작성: ${fmtDate(n.createdAt)} · 수정: ${fmtDate(n.updatedAt)}\n`;
 }
 async function shareNote(work) {
   const text = `${work.title}\n\n${exportText(work)}`;
@@ -753,7 +767,7 @@ function viewSettings() {
     h('section', { class: 'card' }, h('h3', {}, '🗑 데이터'),
       Row('휴지통 자동 비우기', sel('trashDays', [[7, '7일 후'], [30, '30일 후'], [90, '90일 후'], [0, '사용 안 함']], false)),
       Row('모든 데이터 삭제', h('button', { class: 'btn small danger', onclick: async () => { if (await confirmDialog('이 기기의 모든 노트와 설정을 삭제합니다. 계속할까요?', { danger: true, okLabel: '모두 삭제' })) { await db.clearAll(); location.reload(); } } }, '삭제'), '먼저 백업을 내보내는 것을 권장합니다')),
-    h('section', { class: 'card' }, h('h3', {}, 'ℹ️ 정보'), h('p', { class: 'muted small' }, 'WARPS Note v1.0 · 오프라인 지원 PWA · 홈 화면에 추가하면 앱처럼 실행됩니다.'),
+    h('section', { class: 'card' }, h('h3', {}, 'ℹ️ 정보'), h('p', { class: 'muted small' }, 'WARPS Note v1.2 · 오프라인 지원 · 홈 화면에 추가하면 앱처럼 실행됩니다.'),
       h('p', { class: 'muted small' }, '단축키: Ctrl+K 검색 · Ctrl+Alt+N 새 노트 · Ctrl+D 날짜 삽입 · Esc 닫기 · 손글씨에서 P/F/N/B/H/E/S 도구 전환')));
 }
 async function changeMaster() {
@@ -774,7 +788,7 @@ function viewImport() {
   const pwIn = h('input', { type: 'text', class: 'input', value: '0000', placeholder: '백업 비밀번호 (기본 0000)' });
   const out = h('div', { class: 'stack' });
   const runColorNote = async () => {
-    const f = fileIn.files[0]; if (!f) return toast('ColorNote 백업 파일을 선택하세요');
+    const f = fileIn.files[0]; if (!f) return toast('노트앱 백업 파일을 선택하세요');
     out.innerHTML = ''; out.append(h('p', { class: 'muted' }, '분석 중…'));
     try {
       const { notes, variant } = await importColorNoteFile(f, pwIn.value);
@@ -785,11 +799,11 @@ function viewImport() {
       out.innerHTML = '';
       out.append(h('div', { class: 'card inset' }, h('b', {}, `${notes.length}개 노트를 찾았습니다`), h('div', { class: 'muted small' }, variant.plain ? '형식: 복호화된 JSON' : `형식: 암호화 백업 (offset ${variant.offset})`),
         h('ul', { class: 'muted small' }, h('li', {}, `텍스트 ${cnt((n) => n.type === 'text')}개 · 체크리스트 ${cnt((n) => n.type === 'checklist')}개`), h('li', {}, `보관/비활성 ${cnt((n) => n.archived)}개 · 리마인더 ${cnt((n) => n.reminder)}개`),
-          cnt((n) => n.tags.includes('잠김-원본')) ? h('li', {}, `⚠ ColorNote에서 잠긴 노트 ${cnt((n) => n.tags.includes('잠김-원본'))}개는 내용이 암호화되어 있어 제목만 가져옵니다.`) : null,
+          cnt((n) => n.tags.includes('잠김-원본')) ? h('li', {}, `⚠ 원래 앱에서 잠긴 노트 ${cnt((n) => n.tags.includes('잠김-원본'))}개는 내용이 암호화되어 있어 제목만 가져옵니다.`) : null,
           notes.length - fresh.length ? h('li', {}, `이미 가져온 노트 ${notes.length - fresh.length}개는 건너뜁니다.`) : null),
         h('label', { class: 'check' }, inclArchived, ' 보관/비활성 노트도 가져오기'),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: async () => {
-          let f2 = S.foldersMeta.list.find((x) => x.name === 'ColorNote'); if (!f2) { f2 = { id: uid(), name: 'ColorNote', color: '#f59e0b' }; S.foldersMeta.list.push(f2); await saveFolders(); }
+          let f2 = S.foldersMeta.list.find((x) => x.name === '가져온 노트'); if (!f2) { f2 = { id: uid(), name: '가져온 노트', color: '#f59e0b' }; S.foldersMeta.list.push(f2); await saveFolders(); }
           const sel = fresh.filter((n) => inclArchived.checked || !n.archived); sel.forEach((n) => { n.folderId = f2.id; });
           S.notes.push(...sel); await db.putNotes(sel); scheduleSync(); toast(`${sel.length}개 노트를 가져왔습니다`); S.folder = f2.id; go('all');
         } }, `${fresh.length}개 가져오기`))));
@@ -798,15 +812,15 @@ function viewImport() {
   const txtIn = h('input', { type: 'file', class: 'input', multiple: true, accept: '.txt,.md,text/plain' });
   const backupIn = h('input', { type: 'file', class: 'input', accept: '.json,.warps' });
   return h('div', { class: 'page narrow' },
-    h('section', { class: 'card' }, h('h3', {}, '📥 ColorNote에서 가져오기'),
+    h('section', { class: 'card' }, h('h3', {}, '📥 다른 노트앱에서 가져오기'),
       h('ol', { class: 'muted small' },
-        h('li', {}, 'ColorNote 앱 → 설정 → 백업 → "메모 백업"(기기 저장소)을 실행합니다. 백업 비밀번호를 바꾸지 않았다면 기본값은 0000 입니다.'),
-        h('li', {}, '파일 관리자에서 ColorNote 백업 폴더(예: /data/colornote/backup 또는 내부저장소/colornote)의 최신 백업 파일을 찾아 이 기기로 가져옵니다.'),
+        h('li', {}, '사용하던 노트앱 → 설정 → 백업에서 "기기 저장소에 백업"을 실행합니다. 백업 비밀번호를 바꾸지 않았다면 보통 0000 입니다.'),
+        h('li', {}, '파일 관리자에서 그 앱의 백업 폴더를 열어 가장 최근 백업 파일(.doc / .dat / .backup)을 이 기기로 옮깁니다.'),
         h('li', {}, '아래에서 파일을 선택하고 "분석"을 누릅니다. 텍스트·체크리스트·색상·생성/수정일·리마인더·보관 상태를 가져옵니다.')),
       h('label', { class: 'field' }, h('span', {}, '백업 파일 (.doc / .dat / .backup / 복호화된 .json)'), fileIn),
       h('label', { class: 'field' }, h('span', {}, '백업 비밀번호'), pwIn),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: runColorNote }, '분석')), out,
-      h('p', { class: 'muted small' }, '※ ColorNote 백업 형식은 공개 문서가 없는 비공식 형식이므로, 앱 버전에 따라 일부 파일은 인식되지 않을 수 있습니다. 이 경우 ColorNote에서 노트를 "텍스트로 공유/내보내기" 하여 .txt 가져오기를 사용하세요.')),
+      h('p', { class: 'muted small' }, '※ 노트앱 백업 형식은 공개 문서가 없는 비공식 형식이라 앱 버전에 따라 인식되지 않을 수 있습니다. 이 경우 원래 앱에서 노트를 "텍스트로 공유/내보내기" 한 뒤 아래 텍스트 파일 가져오기를 사용하세요.')),
     h('section', { class: 'card' }, h('h3', {}, '📸 캡처·사진에서 텍스트 추출'),
       h('p', { class: 'muted small' }, isNative ? '갤러리의 스크린샷/사진을 고르거나, 다른 앱의 "공유 → WARPS Note"로 보내면 화면의 텍스트만 깔끔하게 정리해 노트로 저장합니다.' : '스크린샷/사진을 고르면 화면의 텍스트만 깔끔하게 정리해 노트로 저장합니다. (웹에서는 Claude API 키 필요)'),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => pickImagesForOCR() }, '이미지 선택'))),
@@ -919,6 +933,7 @@ function bindGlobal() {
   $('#fab').onclick = (e) => newNoteMenu(e.currentTarget);
   $('#fab').oncontextmenu = (e) => { e.preventDefault(); newNote('text'); };
   $('#sync-btn').onclick = () => (gdrive.isSignedIn() ? syncNow() : connectGoogle());
+  $('#help-btn').onclick = () => go('help');
   $('#theme-btn').onclick = (e) => popMenu(e.currentTarget, [['auto', '시스템'], ...Object.entries(THEMES).map(([k, t]) => [k, t.name])].map(([k, l]) => ({ label: l, checked: S.settings.theme === k, onClick: async () => { S.settings.theme = k; await saveSettings(); applyTheme(S.settings); render(); } })));
   const search = $('#search');
   search.oninput = debounce(() => { S.q = search.value; if (['calendar', 'settings', 'profile', 'import'].includes(S.view)) S.view = 'all'; render(); }, 150);
@@ -950,10 +965,10 @@ function busy(msg) {
   const el = h('div', { class: 'busy-overlay', role: 'status' }, h('div', { class: 'busy-box' }, h('div', { class: 'spinner' }), h('div', {}, msg)));
   document.body.append(el); return () => el.remove();
 }
-async function recognizeWithProgress(pad, mode) {
-  if (!pad.data.strokes.length) { toast('먼저 손글씨를 쓰세요'); return null; }
+async function recognizeWithProgress(pad, mode, { quiet = false } = {}) {
+  if (!pad.data.strokes.length) { if (!quiet) toast('먼저 손글씨를 쓰세요'); return null; }
   if ((mode === 'math' || !isNative || S.settings.inkEngine === 'claude') && !S.settings.claudeKey) { needKey(mode === 'math' ? '손글씨 수식 인식' : '손글씨 인식'); return null; }
-  const done = busy(mode === 'math' ? '수식을 인식하는 중…' : '손글씨를 인식하는 중…');
+  const done = quiet ? () => {} : busy(mode === 'math' ? '수식을 인식하는 중…' : '손글씨를 인식하는 중…');
   try {
     const blob = await pad.toBlob(1, '#ffffff', true, '#111111');
     return await recognizeHandwriting({ mode, strokes: pad.inkStrokes(), pngDataURL: await readFileAs(blob), settings: S.settings });
@@ -973,7 +988,7 @@ async function recognizeFromPad(pad, mode, work, embedded) {
   }
   const out = await resultDialog(r, 'text', { allowSave: !embedded });
   if (!out) return;
-  if (out.action === 'save') { work.recognized = [work.recognized, out.text].filter(Boolean).join('\n'); S.open?.saveNow(); toast('인식 결과를 노트에 저장했습니다 (검색 가능)'); }
+  if (out.action === 'save') { work.recognized = [work.recognized, out.text].filter(Boolean).join('\n'); const ta = S.open?.panel.querySelector('.sketch-text textarea'); if (ta) { ta.value = work.recognized; ta.closest('.sketch-text').classList.remove('collapsed'); } S.open?.saveNow(); toast('아래 입력란에 텍스트를 넣었습니다'); }
   if (out.action === 'newnote') await createTextNote(work.title ? `${work.title} (텍스트)` : '손글씨 변환', textToHTML(out.text));
 }
 async function mathToNote(tex, work) {
@@ -991,7 +1006,7 @@ function resultDialog(r, kind, { allowSave = false } = {}) {
   const alts = (r.alternatives || []).length ? h('div', { class: 'row wrap' }, h('span', { class: 'muted small' }, '다른 후보:'), r.alternatives.map((a) => h('button', { class: 'btn small ghost', onclick: () => { ta.value = a; } }, a))) : null;
   return modal({ title: '인식 결과', body: h('div', { class: 'stack' }, h('div', { class: 'muted small' }, `엔진: ${r.engine} · 필요하면 직접 고친 뒤 사용하세요`), ta, alts), buttons: [
     { label: '복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } },
-    allowSave ? { label: '이 노트에 저장', value: () => ({ action: 'save', text: ta.value }) } : null,
+    allowSave ? { label: '아래 입력란에 넣기', value: () => ({ action: 'save', text: ta.value }) } : null,
     { label: allowSave ? '새 텍스트 노트로' : '삽입', primary: true, value: () => ({ action: allowSave ? 'newnote' : 'insert', text: ta.value }) },
   ].filter(Boolean) });
 }
@@ -1024,16 +1039,27 @@ async function runOCR(src) {
 }
 async function ocrToNote(src) {
   const r = await runOCR(src); if (!r) return;
-  const titleIn = h('input', { class: 'input', value: r.title || '캡처 텍스트' });
-  const ta = h('textarea', { class: 'input', rows: 12 }, r.text);
+  const res = await previewOCR(r, src, {}); if (!res) return;
+  await createTextNote(res.title || '캡처 텍스트', res.html, { tags: ['캡처'] });
+}
+// Preview of recognised content (rendered tables / formulas) with editable Markdown source.
+// forInsert: returns HTML to insert under an image; otherwise {title, html} for a new note.
+async function previewOCR(r, src, { forInsert = false } = {}) {
+  const titleIn = h('input', { class: 'input', value: r.title || '캡처 텍스트', 'aria-label': '제목' });
+  const ta = h('textarea', { class: 'input mono', rows: 8 }, r.markdown || r.text);
+  const view = h('div', { class: 'ocr-preview rich-area' });
+  const draw = debounce(() => { view.innerHTML = markdownToHTML(ta.value); view.querySelectorAll('.math-tex').forEach((el) => renderMath(el, el.dataset.tex, el.classList.contains('display')).catch(() => {})); }, 250);
+  ta.addEventListener('input', draw); draw();
   const keep = h('input', { type: 'checkbox', checked: S.settings.ocrKeepImage });
-  const again = isNative && S.settings.claudeKey && r.engine.startsWith('ML Kit') ? h('button', { class: 'btn small', onclick: async () => { const r2 = await (async () => { const d = busy('AI로 다시 정리하는 중…'); try { return await ocrImage({ dataURL: src, settings: S.settings, engine: 'claude' }); } catch (e) { toast(e.message); return null; } finally { d(); } })(); if (r2) { ta.value = r2.text; titleIn.value = r2.title; } } }, '✨ AI로 더 깔끔하게') : null;
-  const ok = await modal({ title: '추출된 텍스트', wide: true, body: h('div', { class: 'stack' }, h('div', { class: 'muted small' }, `엔진: ${r.engine}`), titleIn, ta, h('label', { class: 'check' }, keep, ' 원본 이미지도 노트에 첨부'), again),
-    buttons: [{ label: '취소', value: false }, { label: '복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } }, { label: '노트로 저장', primary: true, value: true }] });
-  if (!ok) return;
+  const again = S.settings.claudeKey && r.engine.startsWith('ML Kit') ? h('button', { class: 'btn small', onclick: async () => { const d = busy('AI로 표·수식까지 다시 정리하는 중…'); try { const r2 = await ocrImage({ dataURL: src, settings: S.settings, engine: 'claude' }); ta.value = r2.markdown; titleIn.value = r2.title; draw(); } catch (e) { toast(e.message); } finally { d(); } } }, '✨ AI로 표·수식까지 정리') : null;
+  const src2 = h('details', { class: 'help' }, h('summary', {}, '원문(마크다운) 직접 고치기'), ta);
+  const ok = await modal({ title: '가져온 내용', wide: true, body: h('div', { class: 'stack' }, h('div', { class: 'muted small' }, `엔진: ${r.engine} · 표와 수식은 그대로 노트에 들어갑니다`), forInsert ? null : titleIn, view, src2, forInsert ? null : h('label', { class: 'check' }, keep, ' 원본 그림도 노트에 첨부'), again),
+    buttons: [{ label: '취소', value: false }, { label: '복사', validate: () => { navigator.clipboard?.writeText(ta.value); toast('복사했습니다'); return false; } }, { label: forInsert ? '그림 아래에 넣기' : '노트로 저장', primary: true, value: true }] });
+  if (!ok) return null;
+  const html = markdownToHTML(ta.value);
+  if (forInsert) return html;
   S.settings.ocrKeepImage = keep.checked; saveSettings();
-  const html = textToHTML(ta.value) + (keep.checked ? `<div><br></div><img src="${src}" class="note-img" data-w="60"><div><br></div>` : '');
-  await createTextNote(titleIn.value.trim() || '캡처 텍스트', html, { tags: ['캡처'] });
+  return { title: titleIn.value.trim(), html: html + (keep.checked ? `<div><br></div><img src="${src}" class="note-img" data-w="60"><div><br></div>` : '') };
 }
 function pickImagesForOCR() {
   const inp = h('input', { type: 'file', accept: 'image/*', multiple: true });
@@ -1071,9 +1097,126 @@ function viewRecognitionSettings(Row, sel) {
     h('label', { class: 'field' }, h('span', {}, 'Anthropic API 키 (수식 인식·AI 정리용)'), h('div', { class: 'row' }, keyIn, h('button', { class: 'btn small', type: 'button', onclick: () => { keyIn.type = keyIn.type === 'password' ? 'text' : 'password'; } }, '보기'))),
     h('p', { class: 'muted small' }, 'console.anthropic.com에서 발급합니다. 키는 이 기기에만 저장되며 동기화·백업에 포함되지 않습니다. 인식할 때 손글씨/캡처 이미지가 Anthropic API로 전송되고, 사용량만큼 요금이 부과됩니다.'),
     Row('AI 모델', sel('claudeModel', CLAUDE_MODELS, false)),
+    Row('AI로 제목 자동 만들기', h('input', { type: 'checkbox', class: 'switch', checked: !!st.aiTitle, onchange: (e) => { st.aiTitle = e.target.checked; saveSettings(); } }), '제목을 비워 두면 노트를 닫을 때 내용을 요약한 제목을 만듭니다 (키가 없으면 첫 줄로 만듦)'),
+    Row('손글씨 입력 자동 변환', h('input', { type: 'checkbox', class: 'switch', checked: !!st.handAuto, onchange: (e) => { st.handAuto = e.target.checked; saveSettings(); } }), '손글씨 입력창에서 쓰기를 멈추면 1.2초 뒤 자동으로 글자로 바꿉니다'),
     isNative ? Row('손글씨 텍스트 인식 엔진', sel('inkEngine', [['auto', '기기 내 우선 (오프라인)'], ['claude', '항상 Claude (정확도↑)']], false)) : null,
     isNative ? Row('손글씨 언어 (기기 내)', sel('inkLang', [['ko', '한국어'], ['en-US', '영어'], ['ja', '일본어'], ['zh-Hani-CN', '중국어(간체)']], false), '처음 사용할 때 언어 모델(약 20MB)을 내려받습니다') : null,
     isNative ? Row('캡처 텍스트 추출 엔진', sel('ocrEngine', [['auto', '기기 내 (오프라인)'], ['claude', 'Claude (UI 제거·문단 정리 우수)']], false)) : null);
+}
+
+// ---------------- titles ----------------
+function firstLine(text) {
+  const line = (text || '').split('\n').map((l) => l.replace(/\$([^$]+)\$/g, '$1').replace(/^[-*•#>\s☐☑]+/, '').trim()).find(Boolean) || '';
+  if (line.length <= 30) return line;
+  const cut = line.slice(0, 30); const sp = cut.lastIndexOf(' ');
+  return (sp > 15 ? cut.slice(0, sp) : cut) + '…';
+}
+function deriveTitle(n) {
+  if (n.type === 'checklist') { const items = (n.items || []).filter((i) => i.text.trim()); return items.length ? firstLine(items[0].text) + (items.length > 1 ? ` 외 ${items.length - 1}개` : '') : ''; }
+  if (n.type === 'sketch') { if (n.recognized?.trim()) return firstLine(n.recognized); return (n.sketch?.strokes || []).length ? `손글씨 ${fmtDate(n.createdAt, false)}` : ''; }
+  const text = htmlToText(n.html || '');
+  if (text.trim()) return firstLine(text);
+  return /<img/.test(n.html || '') ? `사진 노트 ${fmtDate(n.createdAt, false)}` : '';
+}
+function displayTitle(n) { return (n.title || '').trim() || (n.locked ? '잠긴 노트' : deriveTitle(n)) || `노트 ${fmtDate(n.createdAt, false)}`; }
+// Summarise into a short title with Claude (only when the user left the title empty and has a key)
+async function aiTitle(n) {
+  if (!S.settings.aiTitle || !S.settings.claudeKey) return;
+  const text = n.type === 'sketch' ? (n.recognized || '') : notePlainText(n);
+  if (text.replace(/\s/g, '').length < 40) return;
+  const sig = `${text.length}:${text.slice(0, 80)}`; if (n.aiTitleSig === sig) return;
+  try {
+    const t = await summarizeTitle({ text, settings: S.settings });
+    const cur = S.notes.find((x) => x.id === n.id);
+    if (t && cur && cur.autoTitle && !(S.open && S.open.note.id === cur.id)) { cur.title = t; cur.aiTitleSig = sig; await saveNote(cur, { touch: false }); if (!S.open) render(); }
+  } catch { /* offline or no credit: keep first-line title */ }
+}
+
+// ---------------- text area under a handwriting note ----------------
+function sketchTextPanel(work, markDirty) {
+  const ta = h('textarea', { class: 'input', rows: 4, placeholder: '여기에 글자를 입력하세요. 위 손글씨의 "🔤 텍스트" 변환 결과도 여기에 들어갑니다. (검색 가능)', 'aria-label': '손글씨 노트 텍스트' }, work.recognized || '');
+  ta.addEventListener('input', () => { work.recognized = ta.value; markDirty(); });
+  const panel = h('div', { class: `sketch-text ${work.recognized ? '' : ''}` },
+    h('button', { class: 'sketch-text-head', type: 'button', onclick: () => panel.classList.toggle('collapsed') }, h('span', {}, '📝 텍스트 입력란'), h('span', { class: 'muted small' }, '접기/펼치기')), ta);
+  return panel;
+}
+
+// ---------------- handwriting input strip inside text notes ----------------
+function toggleHandInput() {
+  const o = S.open; if (!o?.editor) return;
+  if (o.handPanelEl) { o.handPad?.destroy(); o.handPanelEl.remove(); o.handPanelEl = null; o.handPad = null; return; }
+  if ((!isNative || S.settings.inkEngine === 'claude') && !S.settings.claudeKey) { needKey('손글씨 입력'); return; }
+  const host = h('div', { class: 'hand-input-pad' });
+  const status = h('span', { class: 'muted small' }, isNative && S.settings.inkEngine !== 'claude' ? '기기 안에서 인식 (오프라인)' : 'Claude로 인식');
+  const auto = h('input', { type: 'checkbox', checked: !!S.settings.handAuto, onchange: () => { S.settings.handAuto = auto.checked; saveSettings(); } });
+  let timer = null, busyNow = false;
+  const convert = async () => {
+    clearTimeout(timer); const pad = o.handPad; if (!pad || busyNow || !pad.data.strokes.length) return;
+    busyNow = true; status.textContent = '인식 중…';
+    const r = await recognizeWithProgress(pad, 'text', { quiet: true });
+    busyNow = false; status.textContent = '쓰기를 멈추면 글자로 바뀝니다';
+    if (r?.text) { o.editor.insertHTML(escapeHTML(r.text.trim()) + '&nbsp;'); pad.data.strokes = []; pad.undoStack = []; pad.renderInk(); }
+  };
+  const panel = h('div', { class: 'hand-input' },
+    h('div', { class: 'hand-input-bar' }, h('b', {}, '✍ 손글씨 입력'), status, h('div', { class: 'grow' }),
+      h('label', { class: 'check small' }, auto, ' 자동 변환'),
+      h('button', { class: 'btn small ghost', onclick: () => { o.handPad?.undo(); } }, '↶'),
+      h('button', { class: 'btn small ghost', onclick: () => { if (o.handPad) { o.handPad.data.strokes = []; o.handPad.renderInk(); } } }, '지우기'),
+      h('button', { class: 'btn small', onclick: () => { o.editor.insertHTML('&nbsp;'); } }, '띄어쓰기'),
+      h('button', { class: 'btn small', onclick: () => { o.editor.insertHTML('<br>'); } }, '줄바꿈'),
+      h('button', { class: 'btn small primary', onclick: convert }, '변환'),
+      h('button', { class: 'icon-btn small', 'aria-label': '손글씨 입력 닫기', onclick: toggleHandInput }, '✕')),
+    host);
+  o.panel.insertBefore(panel, o.panel.querySelector('.editor-foot'));
+  o.handPanelEl = panel;
+  requestAnimationFrame(() => {
+    const w = Math.max(320, Math.round(host.clientWidth || 600));
+    const pad = new SketchPad(host, { w, h: 200, bg: 'lined', strokes: [] }, { onChange: () => { clearTimeout(timer); if (S.settings.handAuto) timer = setTimeout(convert, 1200); } });
+    pad.fingerDraw = true; pad.size = 3; pad.sensitivity = S.settings.penSensitivity;
+    pad.color = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim() || '#1f2937';
+    o.handPad = pad;
+  });
+}
+
+// ---------------- onboarding & help ----------------
+const HELP = [
+  ['📝', '노트 만들기', ['오른쪽 아래 ＋ 버튼을 누르고 텍스트 노트, 체크리스트, 손글씨, 캡처·사진 → 텍스트 중에서 고릅니다.', '제목을 비워 두면 내용의 첫 줄(또는 AI 요약)로 제목이 자동으로 만들어집니다.', '노트는 입력하는 즉시 자동 저장됩니다.']],
+  ['🎨', '글자 꾸미기', ['글자를 선택한 뒤 위쪽 도구 막대에서 굵게·기울임·밑줄(실선/이중/물결/점선)·취소선, 글씨 색, 형광펜 강조, 글꼴·크기를 바꿉니다.', '줄 맨 앞에서 "- " 를 치면 목록, "1. " 은 번호 목록, "[] " 는 체크박스, "# " 은 제목, "> " 는 인용이 됩니다.', 'Ctrl+D 로 오늘 날짜와 시간을 넣습니다.']],
+  ['✍️', '손글씨 노트', ['＋ → 손글씨 / 그림. S펜·애플펜슬은 누르는 힘에 따라 굵기가 바뀌고, 손가락으로도 쓸 수 있습니다.', '펜·만년필·연필·붓·형광펜, 지우개, 도형을 고를 수 있고 두 손가락으로 확대/축소합니다.', '"🔤 텍스트" 를 누르면 손글씨가 글자로 바뀌어 아래 📝 텍스트 입력란에 들어갑니다. 입력란에 직접 타자로 써도 됩니다.', '"∑ 수식" 을 누르면 손으로 쓴 수식이 수식으로 바뀝니다 (Claude API 키 필요).']],
+  ['✍가', '손글씨로 글자 입력', ['텍스트 노트 도구 막대의 "✍가" 를 누르면 아래쪽에 손글씨 입력창이 열립니다.', '입력창에 쓰고 잠시 멈추면 커서 위치에 글자로 바뀌어 들어갑니다 (자동 변환을 끄면 "변환" 버튼).', 'Android 앱은 인터넷 없이 기기 안에서 인식합니다.']],
+  ['🖼', '그림에서 텍스트 가져오기', ['노트 속 그림을 꾹 누르면(PC는 마우스 오른쪽 버튼) 메뉴가 열립니다. "텍스트 가져오기" 를 누르세요.', '글자, 표, 수식, 목록을 읽어 미리 보여 주고 "그림 아래에 넣기" 로 노트에 넣습니다. 표는 표로, 수식은 수식으로 들어갑니다.', '스크린샷은 갤러리에서 공유 → WARPS Note 를 누르거나 ＋ → 캡처·사진 → 텍스트 로 바로 노트를 만듭니다.', '표·수식까지 정확히 살리려면 설정 → 인식 에 Claude API 키를 넣으세요. 키가 없으면 Android 기기 내 인식으로 글자만 가져옵니다.']],
+  ['∑', '수식', ['텍스트 노트 도구 막대의 ∑ 를 누르면 LaTeX 로 수식을 쓰거나 "손으로 쓰기" 로 수식을 그려 넣을 수 있습니다.', '노트 속 수식을 누르면 수정·복사·삭제할 수 있습니다.']],
+  ['📅', '캘린더와 알림', ['노트의 ⏰ 버튼에서 알림 시간, 반복(매일/매주/매월/매년), 캘린더 날짜를 정합니다.', '왼쪽 메뉴 → 캘린더에서 날짜별 노트를 보고 그 날짜로 일기·노트·할 일을 바로 만듭니다.', '⋮ 메뉴 → Google 캘린더에 추가 로 일정을 보낼 수 있습니다.']],
+  ['🔒', '잠금(암호)', ['노트의 🔓 버튼을 누르면 마스터 비밀번호로 잠깁니다 (AES-256 암호화). 잠긴 노트는 비밀번호를 넣어야 열립니다.', '설정 → 보안에서 앱 실행 시 잠금과 자동 잠금 시간을 정합니다.', '마스터 비밀번호를 잊으면 잠긴 노트는 복구할 수 없습니다.']],
+  ['☁️', 'Google 계정 동기화', ['설정 → Google 동기화에서 OAuth 클라이언트 ID를 넣고 연결합니다. 노트는 내 Google Drive의 앱 전용 숨김 공간에 저장됩니다.', '오른쪽 위 ☁ 아이콘 색: 초록 = 동기화됨, 노랑 = 올릴 변경 있음, 빨강 = 오류.']],
+  ['📥', '가져오기와 백업', ['왼쪽 메뉴 → 가져오기 / 백업에서 다른 노트앱 백업 파일이나 .txt 파일을 가져옵니다.', '"백업 내보내기" 로 전체 노트를 파일로 저장하고, 암호화 백업도 만들 수 있습니다.']],
+  ['🎨', '화면 테마', ['오른쪽 위 🎨 또는 설정 → 화면 스타일에서 19가지 테마, 강조 색, 글꼴, 글자 크기를 고릅니다.']],
+  ['💡', '그 밖의 팁', ['노트 카드를 꾹 누르면(PC는 오른쪽 클릭) 고정·색상·폴더·보관·삭제 메뉴가 열립니다.', '휴지통으로 보낸 직후 나오는 "실행 취소" 로 바로 되돌릴 수 있습니다. 휴지통은 30일 뒤 자동으로 비워집니다.', '⋮ 메뉴 → 버전 기록 에서 예전 내용으로 되돌릴 수 있습니다.', '단축키: Ctrl+K 검색 · Ctrl+Alt+N 새 노트 · Esc 닫기']],
+];
+function viewHelp() {
+  return h('div', { class: 'page narrow' },
+    h('section', { class: 'card help-hero' }, h('h2', {}, 'WARPS Note 사용 설명서'), h('p', { class: 'muted' }, '궁금한 기능을 눌러 펼쳐 보세요.'), h('div', { class: 'row wrap' }, h('button', { class: 'btn primary', onclick: () => onboarding() }, '처음 안내 다시 보기'))),
+    HELP.map(([icon, title, lines], i) => h('details', { class: 'card help-item', open: i < 2 },
+      h('summary', {}, h('span', { class: 'help-ico' }, icon), h('b', {}, title)),
+      h('ul', {}, lines.map((l) => h('li', {}, l))))));
+}
+async function onboarding() {
+  const steps = [
+    ['👋', 'WARPS Note에 오신 것을 환영합니다', '색상으로 정리하는 노트, 체크리스트, 손글씨, 캘린더, 잠금, Google 동기화를 한 앱에서 씁니다.'],
+    ['＋', '노트 만들기', '오른쪽 아래 ＋ 버튼으로 텍스트 · 체크리스트 · 손글씨 · 캡처→텍스트 노트를 만듭니다. 제목은 비워 두면 자동으로 만들어집니다.'],
+    ['✍️', '손글씨와 인식', '손글씨 노트에서 🔤 텍스트 / ∑ 수식 버튼으로 손글씨를 글자와 수식으로 바꿉니다. 텍스트 노트의 ✍가 버튼은 손으로 쓰면 바로 글자가 입력됩니다.'],
+    ['🖼', '그림을 꾹 누르기', '노트 속 그림을 꾹 누르고 "텍스트 가져오기" 를 고르면 글자·표·수식을 그대로 노트로 가져옵니다.'],
+    ['❓', '언제든 도움말', '왼쪽 메뉴 맨 아래 "사용 설명서" 또는 오른쪽 위 ? 버튼에서 기능 설명을 다시 볼 수 있습니다.'],
+  ];
+  let i = 0; let closeFn;
+  const ico = h('div', { class: 'ob-ico' }); const tt = h('h2', {}); const tx = h('p', {}); const dots = h('div', { class: 'ob-dots' });
+  const next = h('button', { class: 'btn primary' });
+  const draw = () => { const [a, b, c] = steps[i]; ico.textContent = a; tt.textContent = b; tx.textContent = c; next.textContent = i === steps.length - 1 ? '시작하기' : '다음'; dots.innerHTML = ''; steps.forEach((_, k) => dots.append(h('span', { class: k === i ? 'on' : '' }))); };
+  next.onclick = () => { if (i < steps.length - 1) { i++; draw(); } else closeFn(); };
+  const body = h('div', { class: 'onboard' }, ico, tt, tx, dots, h('div', { class: 'row center' }, h('button', { class: 'btn ghost', onclick: () => closeFn() }, '건너뛰기'), next));
+  draw();
+  await modal({ body, buttons: [], onOpen: ({ close }) => { closeFn = close; } });
+  S.meta.onboarded = true; db.set('meta', S.meta);
 }
 
 export async function boot() {
@@ -1083,6 +1226,7 @@ export async function boot() {
   document.documentElement.classList.toggle('desktop', isDesktop);
   await appLockGate();
   bindGlobal(); await purgeTrash(); render(); checkReminders();
+  if (!S.meta.onboarded) setTimeout(() => onboarding(), 400);
   initNative({ onBack: handleBack, onShare: handleShared, onNotificationTap: (id) => { const n = S.notes.find((x) => x.id === id); if (n) openNote(n); }, theme: themeBar() });
   if (isNative) for (const n of S.notes) if (n.reminder && !n.reminder.done) scheduleReminder({ ...n, preview: notePlainText(n) }).catch(() => {});
   const p = new URLSearchParams(location.search);
